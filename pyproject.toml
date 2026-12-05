@@ -43,7 +43,7 @@ keywords = ["mcp", "model-context-protocol", "tasks", "agents", "tasqr"]
 # The JS proxy needs no equivalent change — `^1.0.0` already bounds it, and the JS
 # SDK has no 2.x.
 dependencies = [
-    "mcp>=2,<3",
+    "mcp>=2.3.0,<3",
     "httpx2>=2.9.1,<3",
     "anyio>=4.14,<5",
     "boto3>=1.43,<2",
