@@ -1,8 +1,11 @@
 name: ci
 
 on:
+  # Pushes to main and pull requests. A push to a feature branch is not run on its own:
+  # its pull request runs the same suite against the merge result, which is the
+  # thing that has to pass. Running both doubled every check on every PR.
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
 
 jobs:
@@ -46,5 +49,22 @@ jobs:
         run: |
           if tar tzf dist/*.tar.gz | grep -E 'CLAUDE\.md|\.github/'; then
             echo "::error::sdist contains files that should be excluded"
+            exit 1
+          fi
+
+  # The one check the branch rule on main requires. It stands for every job above,
+  # so a matrix change (a new Node or Python line) never needs a matching edit in
+  # the repo's settings, and a job added here is required by listing it in `needs`.
+  # `if: always()` matters: without it a failed dependency marks this job skipped,
+  # and a skipped required check counts as passing.
+  ci-passed:
+    if: always()
+    needs: [lint, test, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job must have succeeded
+        run: |
+          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "true" ]; then
+            echo "::error::a required job did not succeed"
             exit 1
           fi

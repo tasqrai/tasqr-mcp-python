@@ -5,7 +5,26 @@ updates:
     schedule:
       interval: weekly
 
+  # There is no lockfile here (uvx resolves fresh on every launch), so with the
+  # default strategy Dependabot only opens a PR when a release falls outside a
+  # range — a new major. `increase` instead raises each floor to the newest
+  # release, so every update runs through CI and lands as a commit, and the floors
+  # stay what pyproject.toml says they are: versions the suite has passed against.
+  # Users of `uvx` already get the newest in-range versions without these PRs; the
+  # floors matter to anyone installing this as a library.
+  #
+  # Minor and patch updates arrive as one weekly PR; a major lifts a cap and gets a
+  # PR of its own. Dev tooling is deliberately uncapped and unfloored (see
+  # pyproject.toml), so it is left alone.
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: weekly
+    versioning-strategy: increase
+    ignore:
+      - dependency-name: pytest
+      - dependency-name: ruff
+      - dependency-name: moto
+    groups:
+      pip:
+        update-types: [minor, patch]
