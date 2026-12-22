@@ -85,6 +85,51 @@ async def test_a_redirect_on_the_same_host_is_followed(monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "reply",
+    [
+        raw(307, location="http://elsewhere.example/SECRET"),
+        raw(302, location="/SECRET"),
+        raw(300, b"SECRET", "text/SECRET"),
+        # What the Tasqr server answers to a bad key: an `error`, but not a JSON-RPC one.
+        raw(401, b'{"error": "invalid_token", "error_description": "SECRET"}'),
+    ],
+)
+async def test_a_refusal_the_sdk_would_blur_keeps_its_status(reply, monkeypatch):
+    from tasqr_mcp.http import http_status
+
+    with FlakyServer([reply]) as server:
+        http_client, client = _connect(server, monkeypatch)
+        async with http_client, client as upstream:
+            with pytest.raises(MCPError) as info:
+                await upstream.call_tool("create_tasks", {"tasks": []})
+            assert http_status(info.value) == f"HTTP {reply['status']}"
+            assert "SECRET" not in str(info.value).upper()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "reply",
+    [
+        raw(200, b'{"error": "SECRET"}'),
+        raw(200, b'{"id": ID, "result": {"x": "SECRET"}}'),
+        raw(200, b'{"jsonrpc": "2.0", "id": ID, "result": ["SECRET"]}'),
+        raw(200, b'data: {"id": ID, "result": {"x": "SECRET"}}\n\n', "text/event-stream"),
+        raw(200, b'{"jsonrpc": "2.0", "id": ID, "result": {"content": []}}', "text/SECRET"),
+        raw(200, b'{"jsonrpc": "2.0", "id": 999, "result": {"content": []}}'),
+        raw(202),
+    ],
+)
+async def test_a_success_the_sdk_cannot_read_is_a_lost_reply(reply, monkeypatch, caplog):
+    """The SDK would quote the body to the host, and log it."""
+    with FlakyServer([reply]) as server:
+        http_client, client = _connect(server, monkeypatch)
+        async with http_client, client as upstream:
+            assert await _lost_label(upstream) == "incomplete reply"
+    assert "SECRET" not in caplog.text
+
+
+@pytest.mark.anyio
 async def test_a_json_rpc_error_with_a_4xx_status_stays_itself(monkeypatch):
     """The SDK acts on some of these (it re-lists tools and resends), so they pass through."""
     from tasqr_mcp.http import make_client

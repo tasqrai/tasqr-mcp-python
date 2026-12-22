@@ -6,12 +6,13 @@ recognizable error, which `lost_reply` reads back, instead of letting the SDK en
 session (a network error) or blur it with every other HTTP status.
 """
 
+import contextlib
 import json
 
 import anyio
 import httpx2
 from mcp import MCPError
-from mcp.types import REQUEST_TIMEOUT
+from mcp.types import REQUEST_TIMEOUT, JSONRPCError, JSONRPCResponse, jsonrpc_message_adapter
 
 # Private JSON-RPC codes, in the range the spec leaves to implementations.
 LOST_REPLY_CODE = -32090
@@ -61,33 +62,56 @@ def _parse(raw: bytes | str):
         return None
 
 
+def _messages(response: httpx2.Response) -> list:
+    """The JSON-RPC messages in a reply the SDK could read, by its own parser.
+
+    Anything less strict would let through a body the SDK then quotes in its error and
+    logs to stderr.
+    """
+    content_type = response.headers.get("content-type", "").lower()
+    if content_type.startswith("text/event-stream"):
+        text = response.text.replace("\r\n", "\n").replace("\r", "\n")
+        # An event counts only once its blank line has arrived.
+        parts = [
+            "\n".join(line[5:].lstrip(" ") for line in event.split("\n") if line[:5] == "data:")
+            for event in text.split("\n\n")[:-1]
+        ]
+    elif content_type.startswith("application/json"):
+        parts = [response.content]
+    else:
+        parts = []
+    messages = []
+    for part in parts:
+        with contextlib.suppress(ValueError):
+            messages.append(jsonrpc_message_adapter.validate_json(part, by_name=False))
+    return messages
+
+
 def _answers(response: httpx2.Response, request_id) -> bool:
     """Whether a reply holds the complete JSON-RPC response to `request_id`.
 
     A body can be cut short and still close cleanly, which HTTP reports as success.
     """
-    if response.headers.get("content-type", "").lower().startswith("text/event-stream"):
-        text = response.text.replace("\r\n", "\n").replace("\r", "\n")
-        # An event counts only once its blank line has arrived.
-        events = text.split("\n\n")[:-1]
-        messages = [
-            _parse("\n".join(line[5:].lstrip(" ") for line in e.split("\n") if line[:5] == "data:"))
-            for e in events
-        ]
-    else:
-        messages = [_parse(response.content)]
-    return any(
-        isinstance(m, dict)
-        and (("result" in m and m.get("id") == request_id) or _is_error(m, request_id))
-        for m in messages
+    return _has_error(response, request_id) or any(
+        isinstance(m, JSONRPCResponse) and m.id == request_id for m in _messages(response)
     )
 
 
-def _is_error(message, request_id) -> bool:
+def _has_error(response: httpx2.Response, request_id) -> bool:
     # An error may carry a null id when the request was rejected before its id was read.
-    return (
-        isinstance(message, dict) and "error" in message and message.get("id") in (request_id, None)
+    return any(
+        isinstance(m, JSONRPCError) and m.id in (request_id, None) for m in _messages(response)
     )
+
+
+def _is_followed(response: httpx2.Response) -> bool:
+    """Whether the SDK follows this redirect. It reports any other with its URL."""
+    sent, target = response.request, response.next_request
+    if target is None or target.method != sent.method:
+        return False
+    a, b = sent.url, target.url
+    upgrade = (a.scheme, a.port, b.scheme, b.port) == ("http", None, "https", None)
+    return a.host == b.host and ((a.scheme, a.port) == (b.scheme, b.port) or upgrade)
 
 
 def _error(request: httpx2.Request, request_id, code: int, label: str) -> httpx2.Response:
@@ -127,9 +151,10 @@ class ResilientClient(httpx2.AsyncClient):
         # The SDK reports most refusals without their status. A JSON-RPC error is kept:
         # the SDK acts on some of those itself.
         if (
-            status >= 400
+            status >= 300
             and message["method"] == "tools/call"
-            and not _is_error(_parse(response.content), request_id)
+            and not _is_followed(response)
+            and not _has_error(response, request_id)
         ):
             return _error(request, request_id, REFUSED_CODE, f"HTTP {status}")
         return response
