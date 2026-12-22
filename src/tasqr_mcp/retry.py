@@ -10,7 +10,7 @@ import random
 import time
 
 import anyio
-from mcp import types
+from mcp import MCPError, types
 
 from .http import http_status, lost_reply
 
@@ -41,7 +41,7 @@ def create_ids(tool_name: str, args: dict) -> list[str]:
 
 
 async def call_once(tool_name: str, send) -> types.CallToolResult:
-    """One attempt. A lost reply or an HTTP refusal becomes a result; the rest is raised."""
+    """One attempt. Any failure becomes a result, except a JSON-RPC error from the server."""
     try:
         return await send()
     except Exception as exc:
@@ -52,7 +52,12 @@ async def call_once(tool_name: str, send) -> types.CallToolResult:
             )
         if status := http_status(exc):
             return error_result(f"{tool_name} failed ({status}).")
-        raise
+        if isinstance(exc, MCPError):
+            raise
+        return error_result(
+            f"{tool_name} failed ({type(exc).__name__}). "
+            "It may have been applied; check before repeating it."
+        )
 
 
 async def call_with_retry(send, args: dict, *, clock=time.monotonic, sleep=anyio.sleep):
@@ -76,7 +81,9 @@ async def call_with_retry(send, args: dict, *, clock=time.monotonic, sleep=anyio
                 lost = label
                 continue
             status = http_status(exc)
-            if lost:
+            # Not an MCPError: the SDK got a reply and rejected it, so the call was applied.
+            # Raised, its text would be logged to stderr, and it quotes the reply.
+            if lost or not isinstance(exc, MCPError):
                 return _unconfirmed("failed", status or type(exc).__name__, ids)
             if status:
                 return error_result(f"create_tasks failed ({status}).")

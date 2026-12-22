@@ -286,6 +286,45 @@ async def test_a_hanging_call_and_cancel_notice_do_not_stop_the_retry(fast, monk
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("host_mode", ["legacy", "auto"])
+@pytest.mark.parametrize(
+    "tool,args,text",
+    [
+        (
+            "create_tasks",
+            {"tasks": [{"task_id": ID_A}]},
+            "create_tasks failed (RuntimeError). The tasks may have been created. "
+            f"Check these ids with get_tasks before creating them again: {ID_A}",
+        ),
+        (
+            "update_tasks",
+            {"updates": [{"task_id": ID_A}]},
+            "update_tasks failed (RuntimeError). "
+            "It may have been applied; check before repeating it.",
+        ),
+    ],
+)
+async def test_a_result_the_sdk_rejects_is_reported_not_raised(
+    host_mode, tool, args, text, monkeypatch, caplog
+):
+    """The call was applied, and the exception quotes the result. Raised, it is logged in
+    full to stderr, and the host sees only `Internal server error`."""
+    schema = {"type": "object", "properties": {"x": {"type": "integer"}}}
+    tools = [{"name": tool, "inputSchema": {"type": "object"}, "outputSchema": schema}]
+
+    def answer(_params, _n):
+        return {"content": [], "structuredContent": {"x": SECRET_BODY}}
+
+    with FlakyServer(answer=answer, tools=tools) as server:
+        async with _proxied(server, monkeypatch, mode=host_mode) as host:
+            result = await host.call_tool(tool, args)
+        assert len(server.calls) == 1
+    assert result.is_error
+    assert _texts(result) == text
+    assert SECRET_BODY not in caplog.text
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("during", ["call", "wait"])
 async def test_nothing_is_sent_after_the_host_cancels(during, monkeypatch):
     monkeypatch.setattr(retry, "BACKOFF_S", (0.4, 0.4))
