@@ -392,3 +392,83 @@ async def test_giving_up_on_a_call_closes_its_connection():
             tg.start_soon(partial(client.post, "http://x/mcp", json=call))
             await anyio.sleep(0.1)
             await client.post("http://x/mcp", json=notice)
+
+
+def _answer_ok(request):
+    return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+
+async def _post(handler, url="http://x/mcp"):
+    from tasqr_mcp.http import make_client
+
+    client = make_client(KEY)
+    client._mounts = {}
+    client._transport = httpx2.MockTransport(handler)
+    async with client:
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+        return (await client.post(url, json=call)).json()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "url,target,followed",
+    [
+        ("http://x/mcp", "https://x/mcp", True),
+        ("https://x/mcp", "https://x/mcp/", True),
+        ("https://x/mcp", "http://x/mcp", False),
+        ("https://x/mcp", "https://x:8443/mcp", False),
+        ("https://x/mcp", "https://y/mcp", False),
+    ],
+)
+async def test_only_the_same_origin_or_its_https_upgrade_is_followed(url, target, followed):
+    """The call carries the API key and the tasks."""
+    seen = []
+
+    def redirect_once(request):
+        seen.append(str(request.url))
+        if len(seen) == 1:
+            return httpx2.Response(307, headers={"location": target})
+        return _answer_ok(request)
+
+    reply = await _post(redirect_once, url)
+    assert seen == ([url, target] if followed else [url])
+    assert ("result" in reply) == followed
+
+
+@pytest.mark.anyio
+async def test_a_network_error_is_labeled_by_its_class_alone():
+    def fail(_request):
+        raise httpx2.ConnectError("SECRET http://x/mcp")
+
+    assert (await _post(fail))["error"]["message"] == "ConnectError"
+
+
+@pytest.mark.anyio
+async def test_a_null_error_id_is_filled_in():
+    body = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "no"}}
+    assert (await _post(lambda _r: httpx2.Response(400, json=body)))["id"] == 1
+
+
+@pytest.mark.anyio
+async def test_a_hanging_notification_holds_up_startup_for_two_seconds_at_most(monkeypatch):
+    with FlakyServer(method_modes={"notifications/initialized": "hang"}) as server:
+        http_client, client = _connect(server, monkeypatch)
+        with anyio.fail_after(4):
+            async with http_client, client as upstream:
+                assert not (await upstream.call_tool("create_tasks", {"tasks": []})).is_error
+
+
+@pytest.mark.anyio
+async def test_a_hanging_cancel_notice_does_not_hold_up_exit():
+    from tasqr_mcp.http import make_client
+
+    async def hang(_request):
+        await anyio.sleep_forever()
+
+    client = make_client(KEY)
+    client._transport = httpx2.MockTransport(hang)
+    with anyio.fail_after(1):
+        async with client:
+            notice = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {}}
+            await client.post("http://x/mcp", json=notice)
+            await anyio.sleep(0.05)
