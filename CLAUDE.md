@@ -46,12 +46,9 @@ git tag vX.Y.Z && git push origin vX.Y.Z
 
 # 2. Publish to PyPI. Run it from the tag; from a branch it fails before uploading.
 gh workflow run release.yml --repo tasqrai/tasqr-mcp-python --ref vX.Y.Z
-
-# 3. Once PyPI shows the new version, update the Homebrew formula.
-gh workflow run update-formula.yml --repo tasqrai/homebrew-tasqr
 ```
 
-Step 3 is optional: the tap checks PyPI every day and updates itself. Running it only saves the wait. It uses your own `gh` login on purpose, so this repo holds no token for the tap.
+Homebrew needs no step here. The tap checks PyPI every day and updates itself once the release is a day old, a wait that gives a compromised release time to be caught. To update it sooner after that day, run `gh workflow run update-formula.yml --repo tasqrai/homebrew-tasqr`. That uses your own `gh` login on purpose, so this repo holds no token for the tap.
 
 ## Architecture
 
