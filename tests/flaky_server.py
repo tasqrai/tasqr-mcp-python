@@ -3,6 +3,7 @@
 It speaks just enough of the handshake-era protocol for the real client to connect.
 `modes` is consumed one entry per tools/call, then every call is `ok`; other methods
 are lossy only through `method_modes`, or the startup calls would use the modes up.
+A mode is a name, or a `raw(...)` reply sent as is without committing.
 
 `created` holds what a real server would have stored: a lossy mode still commits first
 unless `commit_first` is off, which is the case a retry has to survive.
@@ -28,6 +29,11 @@ LOSSY = [
 ]
 SECRET_BODY = "SECRET-RESPONSE-BODY"
 TOOLS = [{"name": n, "inputSchema": {"type": "object"}} for n in ("create_tasks", "update_tasks")]
+
+
+def raw(status, body=b"", ctype="application/json", **headers):
+    """A literal reply. `ID` in the body becomes the request's id."""
+    return {"status": status, "body": body, "ctype": ctype, "headers": headers}
 
 
 class FlakyServer:
@@ -123,6 +129,9 @@ class FlakyServer:
                 self.calls.append(msg["params"].get("arguments"))
                 if self.modes:
                     mode = self.modes.pop(0)
+        if isinstance(mode, dict):
+            body = mode["body"].replace(b"ID", json.dumps(msg.get("id")).encode())
+            return http._send(mode["status"], body, mode["ctype"], extra=mode["headers"])
         if mode == "hang":
             if method == "tools/call" and self.commit_first:
                 self._commit(msg["params"])

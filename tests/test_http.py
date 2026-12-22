@@ -9,7 +9,7 @@ import httpx2
 import pytest
 from mcp import MCPError
 
-from tests.flaky_server import LOSSY, SECRET_BODY, FlakyServer
+from tests.flaky_server import LOSSY, SECRET_BODY, FlakyServer, raw
 
 KEY = "tasqr_secret_key"
 
@@ -71,6 +71,17 @@ async def test_a_refusal_is_not_a_lost_reply(status, monkeypatch):
             assert lost_reply(info.value) is None
             assert http_status(info.value) == f"HTTP {status}"
             assert SECRET_BODY not in str(info.value)
+
+
+@pytest.mark.anyio
+async def test_a_redirect_on_the_same_host_is_followed(monkeypatch):
+    """The SDK resends the request it got back from us, whose body is not loaded."""
+    with FlakyServer([raw(307, location="/mcp/")]) as server:
+        http_client, client = _connect(server, monkeypatch)
+        async with http_client, client as upstream:
+            result = await upstream.call_tool("create_tasks", {"tasks": [{"task_id": "t"}]})
+            assert result.structured_content["results"][0]["task_id"] == "t"
+            assert server.calls[0] == server.calls[1]
 
 
 @pytest.mark.anyio

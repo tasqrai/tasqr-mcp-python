@@ -107,7 +107,8 @@ class ResilientClient(httpx2.AsyncClient):
     async def send(self, request: httpx2.Request, **kwargs) -> httpx2.Response:
         if request.method != "POST":
             return await super().send(request, **kwargs)
-        message = _parse(request.content)
+        # Not `.content`: a redirect the SDK follows arrives with its body not loaded.
+        message = _parse(await request.aread())
         if not isinstance(message, dict) or "method" not in message or "id" not in message:
             return await self._send_notification(request, **kwargs)
 
