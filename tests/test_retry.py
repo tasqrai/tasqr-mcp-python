@@ -286,6 +286,26 @@ async def test_a_hanging_call_and_cancel_notice_do_not_stop_the_retry(fast, monk
 
 
 @pytest.mark.anyio
+async def test_creates_that_hang_together_all_end_within_the_budget(monkeypatch):
+    """Each cancel notice hangs too. One after another they would hold up the writer, and
+    with it the errors, past the time a host waits."""
+    monkeypatch.setattr(retry, "BACKOFF_S", (0.01, 0.01))
+    monkeypatch.setattr(retry, "ATTEMPT_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(retry, "TOTAL_BUDGET_S", 1.5)
+    monkeypatch.setattr(retry, "MIN_ATTEMPT_S", 0.1)
+    with FlakyServer(["hang"] * 20, method_modes={"notifications/cancelled": "hang"}) as server:
+        async with _proxied(server, monkeypatch, mode="legacy") as host:
+
+            async def create():
+                assert (await host.call_tool("create_tasks", {"tasks": [{"title": "a"}]})).is_error
+
+            with anyio.fail_after(3):
+                async with anyio.create_task_group() as tg:
+                    for _ in range(5):
+                        tg.start_soon(create)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("host_mode", ["legacy", "auto"])
 @pytest.mark.parametrize(
     "tool,args,text",

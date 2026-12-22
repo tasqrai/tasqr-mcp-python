@@ -158,7 +158,7 @@ async def test_a_hanging_call_and_cancel_notice_do_not_block_the_next_call(monke
                 with anyio.fail_after(0.3):
                     await upstream.call_tool("create_tasks", {"tasks": []})
             assert lost_reply(info.value) == "timeout"
-            with anyio.fail_after(8):
+            with anyio.fail_after(1):
                 result = await upstream.call_tool("create_tasks", {"tasks": []})
             assert not result.is_error
             assert "notifications/cancelled" in server.methods

@@ -8,6 +8,7 @@ session (a network error) or blur it with every other HTTP status.
 
 import contextlib
 import json
+from functools import partial
 
 import anyio
 import httpx2
@@ -128,12 +129,32 @@ class ResilientClient(httpx2.AsyncClient):
     httpx2 takes from the environment (HTTPS_PROXY).
     """
 
+    _notices = None
+
+    async def __aenter__(self):
+        await super().__aenter__()
+        self._notices = await anyio.create_task_group().__aenter__()
+        return self
+
+    async def __aexit__(self, *exc_info):
+        self._notices.cancel_scope.cancel()
+        try:
+            await self._notices.__aexit__(*exc_info)
+        finally:
+            await super().__aexit__(*exc_info)
+
     async def send(self, request: httpx2.Request, **kwargs) -> httpx2.Response:
         if request.method != "POST":
             return await super().send(request, **kwargs)
         # Not `.content`: a redirect the SDK follows arrives with its body not loaded.
         message = _parse(await request.aread())
-        if not isinstance(message, dict) or "method" not in message or "id" not in message:
+        message = message if isinstance(message, dict) else {}
+        if "method" not in message or "id" not in message:
+            # A cancel notice is sent aside: one per hung call, in turn, would hold up the
+            # writer, and with it the errors, until the host has given up.
+            if self._notices and message.get("method") == "notifications/cancelled":
+                self._notices.start_soon(partial(self._send_notification, request, **kwargs))
+                return httpx2.Response(202, request=request)
             return await self._send_notification(request, **kwargs)
 
         request_id = message["id"]
