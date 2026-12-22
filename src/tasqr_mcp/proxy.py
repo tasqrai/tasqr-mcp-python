@@ -10,14 +10,9 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from .credentials import read_config
+from .http import lost_reply, make_client
 
 _DEFAULT_MCP_URL = "https://mcp.tasqr.ai/mcp"
-
-# The SDK's own client defaults, restated because we build the HTTP client
-# ourselves (see _run): a short budget for connect/write/pool, a long one for
-# reads, because the streamable-HTTP transport holds a GET open between calls and
-# a 30s read timeout would tear the session down while the agent is thinking.
-_TIMEOUT = httpx2.Timeout(30.0, read=300.0)
 
 
 def _mcp_url() -> str:
@@ -110,11 +105,7 @@ async def _run(api_key: str) -> None:
     # The transport takes no headers of its own — auth rides on a client we build,
     # and building it means we close it (the transport only manages the lifecycle
     # of a client it created itself).
-    http_client = httpx2.AsyncClient(
-        headers={"Authorization": f"Bearer {api_key}"},
-        timeout=_TIMEOUT,
-        follow_redirects=True,
-    )
+    http_client = make_client(api_key)
 
     # Client owns the connect: it enters the transport, builds the session, and
     # negotiates era (see _upstream_client). There is no explicit initialize()
@@ -133,15 +124,21 @@ async def _run(api_key: str) -> None:
             )
 
 
+def _startup_error(exc: BaseException) -> str:
+    """What to print when the proxy cannot run. Exception groups are unwrapped first."""
+    while isinstance(exc, BaseExceptionGroup):
+        exc = exc.exceptions[0]
+    label = lost_reply(exc)
+    if label:
+        return f"could not reach the Tasqr server ({label}). Check your connection and try again."
+    return str(exc)
+
+
 def run(api_key: str) -> None:
     try:
         anyio.run(_run, api_key)
     except KeyboardInterrupt:
         pass
-    except BaseExceptionGroup as eg:
-        cause = eg.exceptions[0]
-        print(f"tasqr-mcp: {cause}", file=sys.stderr)
-        sys.exit(1)
-    except Exception as exc:
-        print(f"tasqr-mcp: {exc}", file=sys.stderr)
+    except (Exception, BaseExceptionGroup) as exc:
+        print(f"tasqr-mcp: {_startup_error(exc)}", file=sys.stderr)
         sys.exit(1)
