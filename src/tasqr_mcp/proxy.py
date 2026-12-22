@@ -1,23 +1,21 @@
 import os
 import sys
+import uuid
 
 import anyio
 import httpx2
-from mcp import types
+from mcp import MCPError, types
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from .credentials import read_config
+from .crypto import ENCRYPT_LIST_TOOLS, ClientCrypto, ClientCryptoError
+from .http import http_status, lost_reply, make_client
+from .retry import call_once, call_with_retry, create_ids, error_result
 
 _DEFAULT_MCP_URL = "https://mcp.tasqr.ai/mcp"
-
-# The SDK's own client defaults, restated because we build the HTTP client
-# ourselves (see _run): a short budget for connect/write/pool, a long one for
-# reads, because the streamable-HTTP transport holds a GET open between calls and
-# a 30s read timeout would tear the session down while the agent is thinking.
-_TIMEOUT = httpx2.Timeout(30.0, read=300.0)
 
 
 def _mcp_url() -> str:
@@ -56,6 +54,35 @@ def _upstream_client(http_client: httpx2.AsyncClient) -> Client:
     )
 
 
+class BadArguments(Exception):
+    """The call is malformed in a way that must not reach the server."""
+
+
+def prepare_args(name: str, args: dict) -> dict:
+    """A copy of the arguments, with an id on every task to be created.
+
+    The id is what makes a create safe to send again: the server recognizes it and
+    returns the task it already made. An id the caller chose is kept.
+
+    A list sent as a string is refused here rather than upstream, because a client-
+    encrypted organization's text would leave the machine unencrypted.
+    """
+    if name not in ENCRYPT_LIST_TOOLS:
+        return args
+    list_key = ENCRYPT_LIST_TOOLS[name][0]
+    items = args.get(list_key)
+    if not isinstance(items, list):
+        raise BadArguments(f"'{list_key}' must be a list of objects.")
+    if name == "create_tasks":
+        items = [
+            {**item, "task_id": item.get("task_id") or str(uuid.uuid4())}
+            if isinstance(item, dict)
+            else item
+            for item in items
+        ]
+    return {**args, list_key: items}
+
+
 def _handlers(upstream: Client, crypto):
     """The two request handlers this proxy serves, bound to an upstream client.
 
@@ -70,13 +97,27 @@ def _handlers(upstream: Client, crypto):
         return await upstream.list_tools(cursor=params.cursor if params else None)
 
     async def on_call_tool(_ctx, params: types.CallToolRequestParams):
-        args = params.arguments or {}
-        if crypto:
-            args = crypto.encrypt_args(params.name, args)
-        result = await upstream.call_tool(params.name, args)
-        if crypto:
-            result = crypto.decrypt_result(params.name, result)
-        return result
+        name = params.name
+
+        async def send(args: dict, timeout_s: float):
+            # Around the whole attempt: the SDK's own read timeout starts only once the
+            # request is written, so it never starts if the writer is blocked.
+            with anyio.fail_after(timeout_s):
+                return await upstream.call_tool(name, args)
+
+        try:
+            args = prepare_args(name, params.arguments or {})
+            if crypto:
+                args = crypto.encrypt_args(name, args)
+            if create_ids(name, args):
+                result = await call_with_retry(send, args)
+            else:
+                result = await call_once(name, lambda: upstream.call_tool(name, args))
+            if crypto:
+                result = crypto.decrypt_result(name, result)
+            return result
+        except (BadArguments, ClientCryptoError) as exc:
+            return error_result(str(exc))
 
     return on_list_tools, on_call_tool
 
@@ -103,18 +144,12 @@ async def _run(api_key: str) -> None:
     cfg = read_config()
     crypto = None
     if cfg.get("kms_key_id"):
-        from .crypto import ClientCrypto
-
         crypto = await ClientCrypto.init(cfg)
 
     # The transport takes no headers of its own — auth rides on a client we build,
     # and building it means we close it (the transport only manages the lifecycle
     # of a client it created itself).
-    http_client = httpx2.AsyncClient(
-        headers={"Authorization": f"Bearer {api_key}"},
-        timeout=_TIMEOUT,
-        follow_redirects=True,
-    )
+    http_client = make_client(api_key)
 
     # Client owns the connect: it enters the transport, builds the session, and
     # negotiates era (see _upstream_client). There is no explicit initialize()
@@ -123,6 +158,10 @@ async def _run(api_key: str) -> None:
         http_client,
         _upstream_client(http_client) as upstream,
     ):
+        # The SDK checks each result against the tool's schema, fetching the tool list
+        # if it has none. Without this that happens after the first create returns, and
+        # losing that reply would discard a good result.
+        await upstream.list_tools()
         server = _server(upstream, crypto)
 
         async with stdio_server() as (reader, writer):
@@ -133,15 +172,35 @@ async def _run(api_key: str) -> None:
             )
 
 
+def _startup_error(exc: BaseException) -> str:
+    """What to print when the proxy cannot run. Exception groups are unwrapped first.
+
+    A failure to reach the server is named by its status or class: the printed exception
+    can hold a URL or the server's reply.
+    """
+    while isinstance(exc, BaseExceptionGroup):
+        exc = exc.exceptions[0]
+    lost, refused = lost_reply(exc), http_status(exc)
+    if isinstance(exc, httpx2.HTTPStatusError):  # from the encryption key lookup
+        status = exc.response.status_code
+        lost, refused = (f"HTTP {status}", None) if status >= 500 else (None, f"HTTP {status}")
+    elif isinstance(exc, httpx2.RequestError):
+        lost = type(exc).__name__
+    elif isinstance(exc, MCPError) and not lost and not refused:
+        refused = f"error {exc.code}"
+    if lost:
+        return f"could not reach the Tasqr server ({lost}). Check your connection and try again."
+    if refused:
+        hint = " Your API key may be invalid or revoked." if refused == "HTTP 401" else ""
+        return f"the Tasqr server refused the connection ({refused}).{hint}"
+    return str(exc)
+
+
 def run(api_key: str) -> None:
     try:
         anyio.run(_run, api_key)
     except KeyboardInterrupt:
         pass
-    except BaseExceptionGroup as eg:
-        cause = eg.exceptions[0]
-        print(f"tasqr-mcp: {cause}", file=sys.stderr)
-        sys.exit(1)
-    except Exception as exc:
-        print(f"tasqr-mcp: {exc}", file=sys.stderr)
+    except (Exception, BaseExceptionGroup) as exc:
+        print(f"tasqr-mcp: {_startup_error(exc)}", file=sys.stderr)
         sys.exit(1)
