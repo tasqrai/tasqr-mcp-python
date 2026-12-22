@@ -36,6 +36,23 @@ Lint and format with `ruff check .` and `ruff format .` (configured in `pyprojec
 
 Tests use `pytest-anyio` (`pytest_plugins = ('anyio',)` in `tests/conftest.py`), so any `@pytest.mark.anyio` test runs once under `asyncio` and once under `trio` — expect `[asyncio]`/`[trio]` variants in test output.
 
+## Releasing
+
+Merge the version bump to `main` first, then run these from an up-to-date `main`:
+
+```bash
+# 1. Tag. This runs the tests and the build, and publishes nothing.
+git tag vX.Y.Z && git push origin vX.Y.Z
+
+# 2. Publish to PyPI. Run it from the tag; from a branch it fails before uploading.
+gh workflow run release.yml --repo tasqrai/tasqr-mcp-python --ref vX.Y.Z
+
+# 3. Once PyPI shows the new version, update the Homebrew formula.
+gh workflow run update-formula.yml --repo tasqrai/homebrew-tasqr
+```
+
+Step 3 is optional: the tap checks PyPI every day and updates itself. Running it only saves the wait. It uses your own `gh` login on purpose, so this repo holds no token for the tap.
+
 ## Architecture
 
 **Entry point** (`__main__.py`): reads the API key via `credentials.read_api_key()`. If missing and stdin is a TTY, runs the GitHub Device Flow signup (`device_flow.py`) and persists the resulting key; otherwise exits with an error telling the user to run `uvx tasqr-mcp` interactively first. Then hands off to `proxy.run(api_key)`.
