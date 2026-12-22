@@ -4,7 +4,7 @@ import uuid
 
 import anyio
 import httpx2
-from mcp import types
+from mcp import MCPError, types
 from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server import Server
@@ -12,7 +12,7 @@ from mcp.server.stdio import stdio_server
 
 from .credentials import read_config
 from .crypto import ENCRYPT_LIST_TOOLS, ClientCrypto, ClientCryptoError
-from .http import lost_reply, make_client
+from .http import http_status, lost_reply, make_client
 from .retry import call_once, call_with_retry, create_ids, error_result
 
 _DEFAULT_MCP_URL = "https://mcp.tasqr.ai/mcp"
@@ -173,12 +173,26 @@ async def _run(api_key: str) -> None:
 
 
 def _startup_error(exc: BaseException) -> str:
-    """What to print when the proxy cannot run. Exception groups are unwrapped first."""
+    """What to print when the proxy cannot run. Exception groups are unwrapped first.
+
+    A failure to reach the server is named by its status or class: the printed exception
+    can hold a URL or the server's reply.
+    """
     while isinstance(exc, BaseExceptionGroup):
         exc = exc.exceptions[0]
-    label = lost_reply(exc)
-    if label:
-        return f"could not reach the Tasqr server ({label}). Check your connection and try again."
+    lost, refused = lost_reply(exc), http_status(exc)
+    if isinstance(exc, httpx2.HTTPStatusError):  # from the encryption key lookup
+        status = exc.response.status_code
+        lost, refused = (f"HTTP {status}", None) if status >= 500 else (None, f"HTTP {status}")
+    elif isinstance(exc, httpx2.RequestError):
+        lost = type(exc).__name__
+    elif isinstance(exc, MCPError) and not lost and not refused:
+        refused = f"error {exc.code}"
+    if lost:
+        return f"could not reach the Tasqr server ({lost}). Check your connection and try again."
+    if refused:
+        hint = " Your API key may be invalid or revoked." if refused == "HTTP 401" else ""
+        return f"the Tasqr server refused the connection ({refused}).{hint}"
     return str(exc)
 
 

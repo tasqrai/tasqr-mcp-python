@@ -49,7 +49,7 @@ def lost_reply(exc: BaseException) -> str | None:
 
 
 def http_status(exc: BaseException) -> str | None:
-    """`HTTP <status>` if the server refused the tool call with that status, else None."""
+    """`HTTP <status>` if the server refused the request with that status, else None."""
     if isinstance(exc, MCPError) and exc.code == REFUSED_CODE:
         return exc.message
     return None
@@ -105,7 +105,7 @@ def _answer(response: httpx2.Response, request_id) -> httpx2.Response | None:
 
 
 def _is_followed(response: httpx2.Response) -> bool:
-    """Whether the SDK follows this redirect. It reports any other with its URL."""
+    """Whether this redirect is safe to follow: the same call to the same server."""
     sent, target = response.request, response.next_request
     if target is None or target.method != sent.method:
         return False
@@ -130,6 +130,10 @@ class ResilientClient(httpx2.AsyncClient):
 
     _notices = None
 
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._calls: dict = {}  # a cancel scope for each request being sent, by its id
+
     async def __aenter__(self):
         await super().__aenter__()
         self._notices = await anyio.create_task_group().__aenter__()
@@ -145,47 +149,60 @@ class ResilientClient(httpx2.AsyncClient):
     async def send(self, request: httpx2.Request, **kwargs) -> httpx2.Response:
         if request.method != "POST":
             return await super().send(request, **kwargs)
-        # Not `.content`: a redirect the SDK follows arrives with its body not loaded.
-        message = _parse(await request.aread())
+        message = _parse(request.content)
         message = message if isinstance(message, dict) else {}
         if "method" not in message or "id" not in message:
-            # A cancel notice is sent aside: one per hung call, in turn, would hold up the
-            # writer, and with it the errors, until the host has given up.
             if self._notices and message.get("method") == "notifications/cancelled":
+                # On the handshake-era protocol the SDK leaves the call itself open.
+                if scope := self._calls.get((message.get("params") or {}).get("requestId")):
+                    scope.cancel()
+                # Sent aside: one per hung call, in turn, would hold up the writer, and
+                # with it the errors, until the host has given up.
                 self._notices.start_soon(partial(self._send_notification, request, **kwargs))
                 return httpx2.Response(202, request=request)
             return await self._send_notification(request, **kwargs)
 
         request_id = message["id"]
-        try:
-            response = await self._send_and_read(request, **kwargs)
-        # Wider than TransportError: a corrupt gzip body is a DecodingError.
-        except httpx2.RequestError as exc:
-            return _error(request, request_id, LOST_REPLY_CODE, type(exc).__name__)
+        with anyio.CancelScope() as scope:
+            self._calls[request_id] = scope
+            try:
+                response = await self._send_and_read(request, **kwargs)
+            # Wider than TransportError: a corrupt gzip body is a DecodingError.
+            except httpx2.RequestError as exc:
+                return _error(request, request_id, LOST_REPLY_CODE, type(exc).__name__)
+            finally:
+                self._calls.pop(request_id, None)
+        if scope.cancelled_caught:
+            return _error(request, request_id, LOST_REPLY_CODE, "canceled")
 
         status = response.status_code
         if status in LOST_STATUSES:
             return _error(request, request_id, LOST_REPLY_CODE, f"HTTP {status}")
-        if _is_followed(response):
-            return response
         # At any status: the SDK acts on some JSON-RPC errors that come with a 4xx.
         if answer := _answer(response, request_id):
             return answer
         if response.is_success:
             return _error(request, request_id, LOST_REPLY_CODE, "incomplete reply")
-        # The SDK reports most refusals without their status.
-        if message["method"] == "tools/call":
-            return _error(request, request_id, REFUSED_CODE, f"HTTP {status}")
-        return response
+        # The SDK would report a refusal without its status, or a redirect with its URL.
+        return _error(request, request_id, REFUSED_CODE, f"HTTP {status}")
 
     async def _send_and_read(self, request: httpx2.Request, **kwargs) -> httpx2.Response:
-        response = await super().send(request, **kwargs)
-        try:
-            await response.aread()
-        except BaseException:
-            with anyio.CancelScope(shield=True):
-                await response.aclose()
-            raise
+        # Followed here, because SDK versions differ in which redirects they follow.
+        kwargs["follow_redirects"] = False
+        for _ in range(self.max_redirects + 1):
+            response = await super().send(request, **kwargs)
+            try:
+                await response.aread()
+            except BaseException as exc:
+                with anyio.CancelScope(shield=True):
+                    await response.aclose()
+                if response.is_success or not isinstance(exc, httpx2.RequestError):
+                    raise
+                # The status alone decides, so a refusal cut off partway is still a refusal.
+                return httpx2.Response(response.status_code, request=request)
+            if not _is_followed(response):
+                break
+            request = response.next_request
         return response
 
     async def _send_notification(self, request: httpx2.Request, **kwargs) -> httpx2.Response:

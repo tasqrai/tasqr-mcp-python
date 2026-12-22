@@ -31,9 +31,10 @@ SECRET_BODY = "SECRET-RESPONSE-BODY"
 TOOLS = [{"name": n, "inputSchema": {"type": "object"}} for n in ("create_tasks", "update_tasks")]
 
 
-def raw(status, body=b"", ctype="application/json", **headers):
-    """A literal reply. `ID` in the body becomes the request's id."""
-    return {"status": status, "body": body, "ctype": ctype, "headers": headers}
+def raw(status, body=b"", ctype="application/json", cut=False, **headers):
+    """A literal reply. `ID` in the body becomes the request's id. `cut` drops the
+    connection before the end of the body."""
+    return {"status": status, "body": body, "ctype": ctype, "headers": headers, "cut": cut}
 
 
 class FlakyServer:
@@ -131,7 +132,9 @@ class FlakyServer:
                     mode = self.modes.pop(0)
         if isinstance(mode, dict):
             body = mode["body"].replace(b"ID", json.dumps(msg.get("id")).encode())
-            return http._send(mode["status"], body, mode["ctype"], extra=mode["headers"])
+            length = len(body) + 10 if mode["cut"] else None
+            http._send(mode["status"], body, mode["ctype"], length, mode["headers"])
+            return http._drop() if mode["cut"] else None
         if mode == "hang":
             if method == "tools/call" and self.commit_first:
                 self._commit(msg["params"])

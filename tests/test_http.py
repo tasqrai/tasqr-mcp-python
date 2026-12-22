@@ -4,6 +4,7 @@ import gzip
 import os
 import subprocess
 import sys
+from functools import partial
 
 import anyio
 import httpx2
@@ -92,6 +93,7 @@ async def test_a_redirect_on_the_same_host_is_followed(monkeypatch):
         raw(307, location="http://elsewhere.example/SECRET"),
         raw(302, location="/SECRET"),
         raw(300, b"SECRET", "text/SECRET"),
+        raw(403, b"SECRET", cut=True),
         # What the Tasqr server answers to a bad key: an `error`, but not a JSON-RPC one.
         raw(401, b'{"error": "invalid_token", "error_description": "SECRET"}'),
     ],
@@ -219,6 +221,33 @@ async def test_a_failed_notification_is_swallowed(mode, monkeypatch):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("status", [200, 403])
+async def test_a_reply_that_fails_partway_is_closed(status):
+    """A corrupt body leaves the connection healthy, so nothing else would release it."""
+    from tasqr_mcp.http import make_client
+
+    class Body(httpx2.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            yield b"not gzip"
+
+        async def aclose(self):
+            self.closed = True
+
+    body = Body()
+    client = make_client(KEY)
+    client._transport = httpx2.MockTransport(
+        lambda _req: httpx2.Response(status, stream=body, headers={"content-encoding": "gzip"})
+    )
+    async with client:
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+        # Streamed, as the SDK does: httpx2 cleans up by itself otherwise.
+        async with client.stream("POST", "http://x/mcp", json=call):
+            assert body.closed
+
+
+@pytest.mark.anyio
 async def test_get_is_not_buffered():
     """A GET stream stays open for the life of the session; reading it first would hang."""
     from tasqr_mcp.http import make_client
@@ -259,28 +288,107 @@ async def test_cancellation_is_not_a_lost_reply():
     assert lost_reply(ValueError("x")) is None
 
 
-@pytest.mark.parametrize("mode", ["reset", "status:503"])
-def test_a_lost_startup_prints_one_plain_message(mode, tmp_path):
-    """Through the real entry point, so an unused ResilientClient cannot pass."""
+def _start(server, tmp_path):
+    """The real entry point, with its host already gone. An unused ResilientClient cannot pass."""
     config = tmp_path / ".config" / "tasqr"
     config.mkdir(parents=True)
     (config / "credentials").write_text(f"[default]\napi_key = {KEY}\n")
-    modes = {"server/discover": mode, "initialize": mode}
-    with FlakyServer(method_modes=modes) as server:
-        out = subprocess.run(
-            [sys.executable, "-m", "tasqr_mcp"],
-            env={
-                **os.environ,
-                "HOME": str(tmp_path),
-                "TASQR_MCP_URL": server.url,
-            },
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+    return subprocess.run(
+        [sys.executable, "-m", "tasqr_mcp"],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "TASQR_MCP_URL": server.url,
+        },
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize("mode", ["reset", "status:503"])
+def test_a_lost_startup_prints_one_plain_message(mode, tmp_path):
+    with FlakyServer(method_modes={"server/discover": mode, "initialize": mode}) as server:
+        out = _start(server, tmp_path)
     assert out.returncode == 1
     assert out.stderr.startswith("tasqr-mcp: could not reach the Tasqr server (")
     assert out.stderr.endswith("). Check your connection and try again.\n")
     assert out.stderr.count("\n") == 1
     assert KEY not in out.stderr and server.url not in out.stderr
+
+
+_REFUSED = "tasqr-mcp: the Tasqr server refused the connection "
+
+
+@pytest.mark.parametrize("method", ["initialize", "tools/list"])
+@pytest.mark.parametrize(
+    "reply,text",
+    [
+        (raw(403, b"SECRET"), _REFUSED + "(HTTP 403)."),
+        (raw(307, location="http://elsewhere.example/SECRET"), _REFUSED + "(HTTP 307)."),
+        (
+            raw(401, b'{"error": "invalid_token", "error_description": "SECRET"}'),
+            _REFUSED + "(HTTP 401). Your API key may be invalid or revoked.",
+        ),
+        (
+            raw(
+                400, b'{"jsonrpc": "2.0", "id": ID, "error": {"code": -32600, "message": "SECRET"}}'
+            ),
+            _REFUSED + "(error -32600).",
+        ),
+    ],
+)
+def test_a_refused_startup_prints_only_the_status(method, reply, text, tmp_path):
+    with FlakyServer(method_modes={method: reply}) as server:
+        out = _start(server, tmp_path)
+    assert out.returncode == 1
+    assert out.stderr == text + "\n"
+
+
+def test_errors_from_the_key_lookup_print_no_url():
+    """`GET /org/dek` runs before the session, on a client of its own."""
+    from tasqr_mcp.proxy import _startup_error
+
+    request = httpx2.Request("GET", "http://x/SECRET")
+    for status, start in [(403, "the Tasqr server refused"), (503, "could not reach")]:
+        with pytest.raises(httpx2.HTTPStatusError) as info:
+            httpx2.Response(status, request=request).raise_for_status()
+        text = _startup_error(info.value)
+        assert text.startswith(start) and f"(HTTP {status})" in text and "SECRET" not in text
+    assert "(ConnectError)" in _startup_error(httpx2.ConnectError("SECRET"))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [400, 404])
+async def test_a_refused_probe_falls_back_to_the_handshake(status, monkeypatch):
+    with FlakyServer(method_modes={"server/discover": f"status:{status}"}) as server:
+        http_client, client = _connect(server, monkeypatch)
+        async with http_client, client as upstream:
+            assert upstream.protocol_version == "2025-06-18"
+
+
+@pytest.mark.anyio
+async def test_giving_up_on_a_call_closes_its_connection():
+    """On the handshake-era protocol the SDK only sends the notice, and leaves the call
+    open until its read timeout, minutes later."""
+    from tasqr_mcp.http import make_client
+
+    async def reply(request):
+        if b"tools/call" in request.content:
+            await anyio.sleep_forever()
+        return httpx2.Response(202)
+
+    client = make_client(KEY)
+    client._transport = httpx2.MockTransport(reply)
+    call = {"jsonrpc": "2.0", "id": 7, "method": "tools/call"}
+    notice = {
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": 7},
+    }
+    with anyio.fail_after(2):
+        async with client, anyio.create_task_group() as tg:
+            tg.start_soon(partial(client.post, "http://x/mcp", json=call))
+            await anyio.sleep(0.1)
+            await client.post("http://x/mcp", json=notice)

@@ -20,6 +20,7 @@ NOT_CREATES = [
     ("update_tasks", {"updates": [{"task_id": ID_A, "priority": 1}]}),
     ("claim_next_task", {}),
     ("submit_feedback", {"message": "hi"}),
+    ("some_new_tool", {"tasks": [{"task_id": ID_A}]}),
 ]
 
 
@@ -434,6 +435,25 @@ async def test_hanging_attempts_end_within_the_budget(jitter):
     assert "(timeout)" in result.content[0].text
     assert time.timeouts == [32, pytest.approx(55 - 32 - 0.5 * jitter)]
     assert time.now - 100 <= 55
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("left,sent", [(5.4, 1), (5.6, 2)])
+async def test_no_attempt_starts_with_under_five_seconds_left_after_the_wait(left, sent):
+    """The wait is 0.5 s, so 5.4 s left is enough only if the wait is forgotten."""
+    time = FakeTime()
+    attempts = []
+
+    async def lose(_args, timeout_s):
+        attempts.append(timeout_s)
+        time.now += retry.TOTAL_BUDGET_S - left if len(attempts) == 1 else timeout_s
+        raise TimeoutError
+
+    with patch.object(retry.random, "uniform", return_value=1.0):
+        await retry.call_with_retry(
+            lose, {"tasks": [{"task_id": ID_A}]}, clock=time.clock, sleep=time.sleep
+        )
+    assert len(attempts) == sent
 
 
 @pytest.mark.anyio
