@@ -187,6 +187,12 @@ Every ciphertext is additionally **bound to its context**: the GCM associated da
 
 See the [client-side encryption guide](https://tasqr.ai/docs/concepts#client-encryption) for the full setup walkthrough.
 
+## Dropped connections
+
+If the connection drops while tasks are being created, the proxy sends the same call again, up to twice within 55 seconds. Every task carries its own id, so the server returns the tasks it already made instead of making them twice. Each attempt counts against your quota.
+
+If it still gets no answer, the error lists the task ids so your agent can check whether they exist. No other tool is sent again: the error says the call may have been applied.
+
 ## Local development
 
 ```bash

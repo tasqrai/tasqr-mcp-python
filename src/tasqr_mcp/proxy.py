@@ -11,7 +11,7 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from .credentials import read_config
-from .crypto import ENCRYPT_LIST_TOOLS, ClientCryptoError
+from .crypto import ENCRYPT_LIST_TOOLS, ClientCrypto, ClientCryptoError
 from .http import lost_reply, make_client
 from .retry import call_once, call_with_retry, create_ids, error_result
 
@@ -144,8 +144,6 @@ async def _run(api_key: str) -> None:
     cfg = read_config()
     crypto = None
     if cfg.get("kms_key_id"):
-        from .crypto import ClientCrypto
-
         crypto = await ClientCrypto.init(cfg)
 
     # The transport takes no headers of its own — auth rides on a client we build,
