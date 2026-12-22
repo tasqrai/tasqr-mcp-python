@@ -38,7 +38,7 @@ Tests use `pytest-anyio` (`pytest_plugins = ('anyio',)` in `tests/conftest.py`),
 
 ## Releasing
 
-Merge the version bump to `main` first, then run these from an up-to-date `main`:
+Merge the version bump to `main` first. The version is written in both `pyproject.toml` and `src/tasqr_mcp/__init__.py`, and a test fails if they differ. Then run these from an up-to-date `main`:
 
 ```bash
 # 1. Tag. This runs the tests and the build, and publishes nothing.
