@@ -11,7 +11,7 @@ import pytest
 from mcp import Client, MCPError
 
 from tasqr_mcp import http, retry
-from tests.flaky_server import LOSSY, SECRET_BODY, FlakyServer
+from tests.flaky_server import LOSSY, SECRET_BODY, FlakyServer, raw
 
 KEY = "tasqr_secret_key"
 ID_A = "11111111-1111-4111-8111-111111111111"
@@ -342,6 +342,32 @@ async def test_a_result_the_sdk_rejects_is_reported_not_raised(
     assert result.is_error
     assert _texts(result) == text
     assert SECRET_BODY not in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("host_mode", ["legacy", "auto"])
+@pytest.mark.parametrize(
+    "bad", [b'{"SECRET": ', b'{"id": ID, "result": {"x": "SECRET"}}', b"SECRET"]
+)
+@pytest.mark.parametrize(
+    "tool,args", [("create_tasks", {"tasks": [{"title": "a"}]}), NOT_CREATES[0]]
+)
+async def test_a_bad_event_before_the_answer_is_never_seen(
+    tool, args, bad, host_mode, monkeypatch, caplog, capfd
+):
+    """The SDK stops at the first event it cannot parse, and quotes it to the host and
+    the log."""
+    answer = (
+        b'{"jsonrpc": "2.0", "id": ID, "result": {"content": [{"type": "text", "text": "ok"}]}}'
+    )
+    body = b"data: " + bad + b"\n\ndata: " + answer + b"\n\n"
+    with FlakyServer([raw(200, body, "text/event-stream")]) as server:
+        async with _proxied(server, monkeypatch, mode=host_mode) as host:
+            result = await host.call_tool(tool, args)
+        assert len(server.calls) == 1
+    assert not result.is_error
+    assert _texts(result) == "ok"
+    assert "SECRET" not in caplog.text + capfd.readouterr().err
 
 
 @pytest.mark.anyio

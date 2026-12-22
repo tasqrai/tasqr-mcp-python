@@ -1,5 +1,6 @@
 """The HTTP layer: a lost reply is one recognizable error, and the session survives it."""
 
+import gzip
 import os
 import subprocess
 import sys
@@ -127,6 +128,50 @@ async def test_a_success_the_sdk_cannot_read_is_a_lost_reply(reply, monkeypatch,
         async with http_client, client as upstream:
             assert await _lost_label(upstream) == "incomplete reply"
     assert "SECRET" not in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [200, 400])
+@pytest.mark.parametrize("ctype", ["application/json", "text/event-stream"])
+async def test_an_error_with_a_null_id_answers_the_call(ctype, status, monkeypatch):
+    """mcp 2.0 never matches one to its call, which would then hang."""
+    body = b'{"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "no"}}'
+    if ctype == "text/event-stream":
+        body = b"data: " + body + b"\n\n"
+    with FlakyServer([raw(status, body, ctype)]) as server:
+        http_client, client = _connect(server, monkeypatch)
+        async with http_client, client as upstream:
+            with anyio.fail_after(5), pytest.raises(MCPError, match="^no$"):
+                await upstream.call_tool("create_tasks", {"tasks": []})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("method", ["initialize", "server/discover", "tools/list", "tools/call"])
+async def test_only_the_answer_is_handed_on(method):
+    """Not the raw body, which the SDK would parse again. The headers it reads stay."""
+    from tasqr_mcp.http import make_client
+
+    answer = b'{"jsonrpc": "2.0", "id": 1, "result": {"x": 1}}'
+    body = gzip.compress(b"data: junk\n\ndata: " + answer + b"\n\n")
+    headers = {
+        "content-type": "text/event-stream",
+        "content-encoding": "gzip",
+        "mcp-session-id": "s1",
+    }
+    client = make_client(KEY)
+    client._transport = httpx2.MockTransport(
+        lambda _req: httpx2.Response(200, content=body, headers=headers)
+    )
+    async with client:
+        response = await client.post(
+            "http://x/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method}
+        )
+    assert response.content == answer
+    assert response.headers["content-type"] == "application/json"
+    assert response.headers["content-length"] == str(len(answer))
+    assert "content-encoding" not in response.headers
+    assert response.headers["mcp-session-id"] == "s1"
+    assert "authorization" in response.request.headers
 
 
 @pytest.mark.anyio

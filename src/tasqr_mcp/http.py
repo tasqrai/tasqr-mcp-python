@@ -6,7 +6,6 @@ recognizable error, which `lost_reply` reads back, instead of letting the SDK en
 session (a network error) or blur it with every other HTTP status.
 """
 
-import contextlib
 import json
 from functools import partial
 
@@ -63,11 +62,13 @@ def _parse(raw: bytes | str):
         return None
 
 
-def _messages(response: httpx2.Response) -> list:
-    """The JSON-RPC messages in a reply the SDK could read, by its own parser.
+def _answer(response: httpx2.Response, request_id) -> httpx2.Response | None:
+    """The reply cut down to its JSON-RPC response to `request_id`, or None without one.
 
-    Anything less strict would let through a body the SDK then quotes in its error and
-    logs to stderr.
+    None covers a body cut short that still closed cleanly, which HTTP reports as success.
+
+    The SDK parses what we hand on again, and quotes anything it cannot read to the host
+    and to stderr. So it gets one message that its own parser has accepted, never the body.
     """
     content_type = response.headers.get("content-type", "").lower()
     if content_type.startswith("text/event-stream"):
@@ -81,28 +82,26 @@ def _messages(response: httpx2.Response) -> list:
         parts = [response.content]
     else:
         parts = []
-    messages = []
     for part in parts:
-        with contextlib.suppress(ValueError):
-            messages.append(jsonrpc_message_adapter.validate_json(part, by_name=False))
-    return messages
-
-
-def _answers(response: httpx2.Response, request_id) -> bool:
-    """Whether a reply holds the complete JSON-RPC response to `request_id`.
-
-    A body can be cut short and still close cleanly, which HTTP reports as success.
-    """
-    return _has_error(response, request_id) or any(
-        isinstance(m, JSONRPCResponse) and m.id == request_id for m in _messages(response)
-    )
-
-
-def _has_error(response: httpx2.Response, request_id) -> bool:
-    # An error may carry a null id when the request was rejected before its id was read.
-    return any(
-        isinstance(m, JSONRPCError) and m.id in (request_id, None) for m in _messages(response)
-    )
+        try:
+            message = jsonrpc_message_adapter.validate_json(part, by_name=False)
+        except ValueError:
+            continue
+        if isinstance(message, JSONRPCError) and message.id in (request_id, None):
+            # The id is null when the request was rejected before its id was read, and
+            # some SDK versions would then never match it to the call.
+            message.id = request_id
+            part = message.model_dump_json(by_alias=True, exclude_unset=True)
+        elif not (isinstance(message, JSONRPCResponse) and message.id == request_id):
+            continue
+        headers = httpx2.Headers(response.headers)
+        for name in ("content-encoding", "content-length", "transfer-encoding"):
+            headers.pop(name, None)
+        headers["content-type"] = "application/json"
+        return httpx2.Response(
+            response.status_code, headers=headers, content=part, request=response.request
+        )
+    return None
 
 
 def _is_followed(response: httpx2.Response) -> bool:
@@ -167,16 +166,15 @@ class ResilientClient(httpx2.AsyncClient):
         status = response.status_code
         if status in LOST_STATUSES:
             return _error(request, request_id, LOST_REPLY_CODE, f"HTTP {status}")
-        if response.is_success and not _answers(response, request_id):
+        if _is_followed(response):
+            return response
+        # At any status: the SDK acts on some JSON-RPC errors that come with a 4xx.
+        if answer := _answer(response, request_id):
+            return answer
+        if response.is_success:
             return _error(request, request_id, LOST_REPLY_CODE, "incomplete reply")
-        # The SDK reports most refusals without their status. A JSON-RPC error is kept:
-        # the SDK acts on some of those itself.
-        if (
-            status >= 300
-            and message["method"] == "tools/call"
-            and not _is_followed(response)
-            and not _has_error(response, request_id)
-        ):
+        # The SDK reports most refusals without their status.
+        if message["method"] == "tools/call":
             return _error(request, request_id, REFUSED_CODE, f"HTTP {status}")
         return response
 
