@@ -155,31 +155,41 @@ class ClientCrypto:
         if tool_name in ENCRYPT_LIST_TOOLS:
             list_key, fields = ENCRYPT_LIST_TOOLS[tool_name]
             items = args.get(list_key)
+            # Refused, never passed through: anything this loop cannot read would leave
+            # the machine unencrypted.
             if not isinstance(items, list):
-                return args
+                raise ClientCryptoError(f"'{list_key}' must be a list of objects.")
             args = dict(args)
             touched = set()
             new_items = []
             for i, item in enumerate(items):
-                if isinstance(item, dict):
-                    item = dict(item)
-                    # The server rejects a non-object metadata/output, but it only ever
-                    # sees our ciphertext marker (always an object), so for a BYOK org
-                    # the check has to happen here or a string is silently accepted.
-                    for field in ("metadata", "output"):
-                        value = item.get(field) if field in fields else None
-                        if value is not None and not isinstance(value, dict):
-                            raise ClientCryptoError(f"{list_key}[{i}]: '{field}' must be an object")
-                    if tool_name == "create_tasks" and not item.get("task_id"):
-                        item["task_id"] = str(uuid.uuid4())
-                    task_id = item.get("task_id")
-                    if not task_id or not isinstance(task_id, str):
-                        raise ClientCryptoError(
-                            f"{list_key}[{i}] has no task_id — cannot bind its "
-                            "ciphertext. Include the task_id in every update item."
-                        )
-                    item, enc = self._encrypt_fields(item, fields, task_id)
-                    touched.update(enc)
+                if not isinstance(item, dict):
+                    raise ClientCryptoError(f"{list_key}[{i}] must be an object.")
+                item = dict(item)
+                # Not in the encrypt list for a create, and the server ignores them.
+                if tool_name == "create_tasks":
+                    for field in ("output", "note"):
+                        if item.get(field) is not None:
+                            raise ClientCryptoError(
+                                f"{list_key}[{i}]: '{field}' cannot be set on a new task."
+                            )
+                # The server rejects a non-object metadata/output, but it only ever
+                # sees our ciphertext marker (always an object), so for a BYOK org
+                # the check has to happen here or a string is silently accepted.
+                for field in ("metadata", "output"):
+                    value = item.get(field) if field in fields else None
+                    if value is not None and not isinstance(value, dict):
+                        raise ClientCryptoError(f"{list_key}[{i}]: '{field}' must be an object")
+                if tool_name == "create_tasks" and not item.get("task_id"):
+                    item["task_id"] = str(uuid.uuid4())
+                task_id = item.get("task_id")
+                if not task_id or not isinstance(task_id, str):
+                    raise ClientCryptoError(
+                        f"{list_key}[{i}] has no task_id — cannot bind its "
+                        "ciphertext. Include the task_id in every update item."
+                    )
+                item, enc = self._encrypt_fields(item, fields, task_id)
+                touched.update(enc)
                 new_items.append(item)
             args[list_key] = new_items
             if touched:

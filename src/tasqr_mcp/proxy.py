@@ -1,5 +1,6 @@
 import os
 import sys
+import uuid
 
 import anyio
 import httpx2
@@ -10,7 +11,9 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
 from .credentials import read_config
+from .crypto import ENCRYPT_LIST_TOOLS, ClientCryptoError
 from .http import lost_reply, make_client
+from .retry import call_once, call_with_retry, create_ids, error_result
 
 _DEFAULT_MCP_URL = "https://mcp.tasqr.ai/mcp"
 
@@ -51,6 +54,35 @@ def _upstream_client(http_client: httpx2.AsyncClient) -> Client:
     )
 
 
+class BadArguments(Exception):
+    """The call is malformed in a way that must not reach the server."""
+
+
+def prepare_args(name: str, args: dict) -> dict:
+    """A copy of the arguments, with an id on every task to be created.
+
+    The id is what makes a create safe to send again: the server recognizes it and
+    returns the task it already made. An id the caller chose is kept.
+
+    A list sent as a string is refused here rather than upstream, because a client-
+    encrypted organization's text would leave the machine unencrypted.
+    """
+    if name not in ENCRYPT_LIST_TOOLS:
+        return args
+    list_key = ENCRYPT_LIST_TOOLS[name][0]
+    items = args.get(list_key)
+    if not isinstance(items, list):
+        raise BadArguments(f"'{list_key}' must be a list of objects.")
+    if name == "create_tasks":
+        items = [
+            {**item, "task_id": item.get("task_id") or str(uuid.uuid4())}
+            if isinstance(item, dict)
+            else item
+            for item in items
+        ]
+    return {**args, list_key: items}
+
+
 def _handlers(upstream: Client, crypto):
     """The two request handlers this proxy serves, bound to an upstream client.
 
@@ -65,13 +97,27 @@ def _handlers(upstream: Client, crypto):
         return await upstream.list_tools(cursor=params.cursor if params else None)
 
     async def on_call_tool(_ctx, params: types.CallToolRequestParams):
-        args = params.arguments or {}
-        if crypto:
-            args = crypto.encrypt_args(params.name, args)
-        result = await upstream.call_tool(params.name, args)
-        if crypto:
-            result = crypto.decrypt_result(params.name, result)
-        return result
+        name = params.name
+
+        async def send(args: dict, timeout_s: float):
+            # Around the whole attempt: the SDK's own read timeout starts only once the
+            # request is written, so it never starts if the writer is blocked.
+            with anyio.fail_after(timeout_s):
+                return await upstream.call_tool(name, args)
+
+        try:
+            args = prepare_args(name, params.arguments or {})
+            if crypto:
+                args = crypto.encrypt_args(name, args)
+            if create_ids(name, args):
+                result = await call_with_retry(send, args)
+            else:
+                result = await call_once(name, lambda: upstream.call_tool(name, args))
+            if crypto:
+                result = crypto.decrypt_result(name, result)
+            return result
+        except (BadArguments, ClientCryptoError) as exc:
+            return error_result(str(exc))
 
     return on_list_tools, on_call_tool
 
@@ -114,6 +160,10 @@ async def _run(api_key: str) -> None:
         http_client,
         _upstream_client(http_client) as upstream,
     ):
+        # The SDK checks each result against the tool's schema, fetching the tool list
+        # if it has none. Without this that happens after the first create returns, and
+        # losing that reply would discard a good result.
+        await upstream.list_tools()
         server = _server(upstream, crypto)
 
         async with stdio_server() as (reader, writer):
