@@ -91,6 +91,77 @@ def test_a_long_key_is_cut_in_the_error():
     assert "x" * 65 not in str(exc.value)
 
 
+# ── readable fields of the wrong shape ───────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("tool", "extra", "pattern"),
+    [
+        ("create_tasks", {"tags": {"note": SECRET}}, r"'tags' must be a list of strings"),
+        ("create_tasks", {"blocked_by": [{"note": SECRET}]}, r"'blocked_by' must be a list"),
+        ("create_tasks", {"task_id": SECRET}, r"'task_id' must be a canonical lowercase UUID"),
+        ("create_tasks", {"parent_task_id": SECRET}, r"'parent_task_id' must be a canonical"),
+        ("create_tasks", {"priority": SECRET}, r"'priority' must be a whole number"),
+        ("create_tasks", {"assignee": {"note": SECRET}}, r"'assignee' must be a string"),
+        ("update_tasks", {"status": SECRET}, r"'status' must be one of"),
+        ("update_tasks", {"cost": {"note": SECRET}}, r"'cost' takes only"),
+        ("update_tasks", {"cost": {"amount": 1, "currency": SECRET}}, r"three-letter"),
+        ("update_tasks", {"cost": {"session_ids": [SECRET]}}, r"session ids"),
+        ("update_tasks", {"cost": {"tokens": {SECRET: {"input": 1}}}}, r"model names"),
+        ("update_tasks", {"agent_id": [SECRET]}, r"'agent_id' must be a string"),
+    ],
+)
+def test_a_readable_field_of_the_wrong_shape(tool, extra, pattern):
+    if tool == "create_tasks":
+        args = {"tasks": [{"title": "t", "description": "d", **extra}]}
+    else:
+        args = {"updates": [{"task_id": TID, **extra}]}
+    refuses(tool, args, pattern)
+
+
+def test_get_tasks_ids_that_are_not_strings():
+    refuses("get_tasks", {"task_ids": [{"note": SECRET}]}, r"'task_ids' must be a list of strings")
+
+
+def test_a_real_cost_goes_readable():
+    cost = {
+        "amount": 1.25,
+        "currency": "USD",
+        "estimated": False,
+        "tokens": {"claude-x": {"input": 10, "output": 2}},
+        "session_ids": ["s-1"],
+    }
+    [sent] = crypto().encrypt_args("update_tasks", {"updates": [{"task_id": TID, "cost": cost}]})[
+        "updates"
+    ]
+    assert sent["cost"] == cost
+
+
+# ── names in errors, and None on a create ────────────────────────────────────
+
+
+def test_a_key_outside_ascii_is_escaped_like_the_node_port():
+    with pytest.raises(ClientCryptoError) as exc:
+        crypto().encrypt_args("update_tasks", {"updates": [{"task_id": TID, "a\u202eb😀": 1}]})
+    assert '"a\\u202eb\\ud83d\\ude00"' in str(exc.value)
+
+
+def test_a_non_string_key_is_refused():
+    refuses("update_tasks", {"updates": [{"task_id": TID, 7: SECRET}]}, r'"7"')
+
+
+def test_an_unknown_key_set_to_none_on_a_create_is_dropped():
+    [sent] = crypto().encrypt_args(
+        "create_tasks",
+        {"tasks": [{"title": "t", "description": "d", "output": None, "note": None, "cost": None}]},
+    )["tasks"]
+    assert not {"output", "note", "cost"} & set(sent)
+
+
+def test_an_unknown_key_set_to_none_on_an_update_is_still_refused():
+    refuses("update_tasks", {"updates": [{"task_id": TID, "summary": None}]}, r'"summary"')
+
+
 # ── unknown arguments ────────────────────────────────────────────────────────
 
 
@@ -145,7 +216,7 @@ def test_refused_tools_always(tool):
 
 @pytest.mark.parametrize("tool", sorted(PLAIN_TOOLS))
 def test_every_readable_tool_with_all_its_arguments(tool):
-    args = {k: "v" for k in PLAIN_TOOLS[tool]}
+    args = {k: [TID] if k == "task_ids" else "v" for k in PLAIN_TOOLS[tool]}
     assert crypto().encrypt_args(tool, args) == args
     assert crypto().encrypt_args(tool, {}) == {}
 

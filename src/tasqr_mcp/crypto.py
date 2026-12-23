@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import uuid
 
 from .logging import log_event
@@ -96,7 +97,8 @@ _UPDATE_HINT = (
 
 def _names(keys: list) -> str:
     """Names from the caller, bounded and escaped before they go into an error: an
-    agent reads it. Never a value. Same format as the Node port (JSON-quoted)."""
+    agent reads it. Never a value. Byte-identical to the Node port: 64 code points,
+    then everything outside ASCII as \\uXXXX (json.dumps's ensure_ascii)."""
     shown = ", ".join(json.dumps(str(k)[:64]) for k in keys[:5])
     more = f" and {len(keys) - 5} more" if len(keys) > 5 else ""
     return shown + more
@@ -108,6 +110,94 @@ def _unknown_keys(obj: dict, allowed: list) -> list:
 
 def _plural(keys: list) -> str:
     return "s" if len(keys) > 1 else ""
+
+
+# The readable item fields carry ids, enums, numbers and short names, never text, so a
+# value of the wrong shape is refused here, before the server would refuse it having
+# already received it: an agent that puts text in the wrong field must not have it
+# sent readable. These mirror the server's own checks (task_write_field_error,
+# plan_task_batch, task_cost.normalize_cost), only the shapes. Same as the Node port.
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_STATUSES = [
+    "pending",
+    "in_progress",
+    "blocked",
+    "paused",
+    "completed",
+    "failed",
+    "canceled",
+    "feedback",
+]
+_COST_KEYS = ["amount", "currency", "estimated", "tokens", "session_ids"]
+_TOKEN_KEYS = ["input", "output", "cache_write", "cache_read"]
+_MODEL_RE = re.compile(r"[A-Za-z0-9._:/@\[\]-]{1,128}")
+_SESSION_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_CURRENCY_RE = re.compile(r"[A-Za-z]{3}")
+
+
+def _is_strings(value) -> bool:
+    return isinstance(value, list) and all(isinstance(x, str) for x in value)
+
+
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _cost_shape_error(cost) -> str | None:
+    if not isinstance(cost, dict):
+        return "'cost' must be an object"
+    if _unknown_keys(cost, _COST_KEYS):
+        return f"'cost' takes only {', '.join(_COST_KEYS)}"
+    if "amount" in cost and not _is_number(cost["amount"]):
+        return "'cost.amount' must be a number"
+    currency = cost.get("currency")
+    if "currency" in cost and not (isinstance(currency, str) and _CURRENCY_RE.fullmatch(currency)):
+        return "'cost.currency' must be a three-letter code"
+    if "estimated" in cost and not isinstance(cost["estimated"], bool):
+        return "'cost.estimated' must be true or false"
+    if "tokens" in cost:
+        tokens = cost["tokens"]
+        ok = isinstance(tokens, dict) and all(
+            isinstance(model, str)
+            and _MODEL_RE.fullmatch(model)
+            and isinstance(counts, dict)
+            and not _unknown_keys(counts, _TOKEN_KEYS)
+            and all(_is_int(n) for n in counts.values())
+            for model, counts in tokens.items()
+        )
+        if not ok:
+            return "'cost.tokens' must map model names to whole-number token counts"
+    if "session_ids" in cost:
+        ids = cost["session_ids"]
+        if not (_is_strings(ids) and all(_SESSION_RE.fullmatch(x) for x in ids)):
+            return "'cost.session_ids' must be a list of session ids"
+    return None
+
+
+def _readable_shape_error(field: str, value) -> str | None:
+    if value is None:
+        return None
+    if field in ("task_id", "parent_task_id"):
+        if isinstance(value, str) and _UUID_RE.fullmatch(value):
+            return None
+        return f"'{field}' must be a canonical lowercase UUID"
+    if field in ("tags", "blocked_by"):
+        return None if _is_strings(value) else f"'{field}' must be a list of strings"
+    if field == "priority":
+        return None if _is_int(value) else "'priority' must be a whole number"
+    if field == "status":
+        if isinstance(value, str) and value in _STATUSES:
+            return None
+        return f"'status' must be one of {', '.join(_STATUSES)}"
+    if field in ("ref", "assignee", "agent_id"):
+        return None if isinstance(value, str) else f"'{field}' must be a string"
+    if field == "cost":
+        return _cost_shape_error(value)
+    return None
 
 
 # Tools whose responses need decryption. get_tasks and list_tasks both return a
@@ -264,6 +354,15 @@ class ClientCrypto:
                     f"{tool_name}: refused unknown argument{_plural(extra)} "
                     f"{_names(extra)}. Nothing was sent. {_UPDATE_HINT}"
                 )
+            if (
+                tool_name == "get_tasks"
+                and args.get("task_ids") is not None
+                and not _is_strings(args["task_ids"])
+            ):
+                raise ClientCryptoError(
+                    "get_tasks: 'task_ids' must be a list of strings. It would be sent "
+                    "unencrypted, so nothing was sent."
+                )
             return args
         if tool_name not in ENCRYPT_LIST_TOOLS:
             raise ClientCryptoError(
@@ -298,6 +397,13 @@ class ClientCrypto:
                         raise ClientCryptoError(
                             f"{list_key}[{i}]: '{field}' cannot be set on a new task."
                         )
+            # A create the server ignores unknown keys on, so one set to None carries
+            # nothing and is dropped rather than refused (an update refuses it either
+            # way).
+            if tool_name == "create_tasks":
+                for k in _unknown_keys(item, allowed_item_keys):
+                    if item[k] is None:
+                        del item[k]
             unknown = _unknown_keys(item, allowed_item_keys)
             if unknown:
                 raise ClientCryptoError(
@@ -305,6 +411,12 @@ class ClientCrypto:
                     f"{_names(unknown)}. Nothing was sent. Fields: "
                     f"{', '.join(sorted(allowed_item_keys))}. {_UPDATE_HINT}"
                 )
+            for field in PLAIN_ITEM_FIELDS[tool_name]:
+                if err := _readable_shape_error(field, item.get(field)):
+                    raise ClientCryptoError(
+                        f"{list_key}[{i}]: {err}. It would be sent unencrypted, so "
+                        "nothing was sent."
+                    )
             # The server rejects a non-object metadata/output, but it only ever
             # sees our ciphertext marker (always an object), so for a BYOK org
             # the check has to happen here or a string is silently accepted.

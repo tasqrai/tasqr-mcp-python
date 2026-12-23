@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 DEK = os.urandom(32)
 ORG = "org-proxy-test"
+T1 = "11111111-1111-4111-8111-111111111111"
 
 
 def make_crypto():
@@ -56,7 +57,7 @@ def test_update_tasks_encrypts_output_and_note():
             {
                 "updates": [
                     {
-                        "task_id": "t1",
+                        "task_id": T1,
                         "output": {"result": "done"},
                         "note": "Completed successfully",
                     }
@@ -73,10 +74,10 @@ def test_update_tasks_encrypts_output_and_note():
 def test_get_tasks_decrypts_response():
     c = make_crypto()
     with patch("tasqr_mcp.logging.log_event"):
-        encrypted_title = c._encrypt_str("secret task title", "t1", "title")
+        encrypted_title = c._encrypt_str("secret task title", T1, "title")
 
     task = {
-        "task_id": "t1",
+        "task_id": T1,
         "title": encrypted_title,
         "description": "plain",
         "metadata": None,
@@ -134,9 +135,7 @@ def test_output_dict_roundtrip():
     c = make_crypto()
     output_data = {"result": "done", "score": 42, "nested": {"key": "val"}}
     with patch("tasqr_mcp.logging.log_event"):
-        args = c.encrypt_args(
-            "update_tasks", {"updates": [{"task_id": "t1", "output": output_data}]}
-        )
+        args = c.encrypt_args("update_tasks", {"updates": [{"task_id": T1, "output": output_data}]})
     item = args["updates"][0]
     # encrypted output should be a dict marker
     from tasqr_mcp.crypto import _is_enc_marker
@@ -144,7 +143,7 @@ def test_output_dict_roundtrip():
     assert isinstance(item["output"], dict)
     assert _is_enc_marker(item["output"])
     # decrypt it back via _decrypt_task (AAD rebuilt from the task's own id)
-    task = {"task_id": "t1", "output": item["output"]}
+    task = {"task_id": T1, "output": item["output"]}
     result = c._decrypt_task(task)
     assert result["output"] == output_data
 
