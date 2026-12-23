@@ -16,6 +16,100 @@ ENCRYPT_LIST_TOOLS = {
     "update_tasks": ("updates", ["title", "description", "metadata", "output", "note"]),
 }
 
+# The fields of an ENCRYPT_LIST_TOOLS item that go to the server as they are. The
+# server needs each to store, route or count the work. An item key in neither this
+# list nor the tool's encrypt list is refused, never sent (it could be anything, a
+# typo of "description" included).
+PLAIN_ITEM_FIELDS = {
+    "create_tasks": [
+        "task_id",
+        "ref",
+        "parent_task_id",
+        "assignee",
+        "priority",
+        "tags",
+        "blocked_by",
+    ],
+    "update_tasks": [
+        "task_id",
+        "status",
+        "assignee",
+        "priority",
+        "tags",
+        "blocked_by",
+        "cost",
+        "agent_id",
+    ],
+}
+
+# Every other tool an encrypting proxy will send, with the only arguments each may
+# carry, all sent as they are: ids, filters, and tag, team and member settings the
+# server has to read. A tool in no table is refused, so a tool the server adds stays
+# unusable for encrypted orgs until a release says how to send it. That is the
+# point: before 0.1.6 such a tool's arguments went out in plain text.
+PLAIN_TOOLS = {
+    "get_tasks": ["task_ids"],
+    "list_tasks": [
+        "assignee",
+        "cursor",
+        "full",
+        "limit",
+        "parent_task_id",
+        "priority_max",
+        "status",
+        "tags",
+    ],
+    "claim_next_task": ["include_context", "lease_seconds", "tags"],
+    "get_quota": [],
+    "get_insights": [],
+    "list_runbooks": [],
+    "get_standup": ["cadence", "period", "scope"],
+    "list_tags": [],
+    "create_tags": ["tags"],
+    "update_tags": ["tags"],
+    "delete_tags": ["names"],
+    "list_teams": [],
+    "get_team": ["name"],
+    "create_team": ["description", "idp_only", "name", "tags"],
+    "update_team": ["description", "idp_only", "name", "tags"],
+    "delete_team": ["name"],
+    "add_team_member": ["email", "team"],
+    "remove_team_member": ["email", "team"],
+    "list_members": [],
+    "update_member": ["email", "profile_tags", "role", "seated"],
+    "get_profile": [],
+    "get_org_dek": [],
+    "put_org_dek": ["kms_key_id", "wrapped_dek"],
+    "update_profile": ["profile_tags"],
+    "submit_feedback": ["message", "type"],
+}
+
+# Tools refused outright for an encrypted org: each sends task text (a search query,
+# a goal) that would leave unencrypted, and the server can't use it for such an org.
+REFUSED_TOOLS = ["plan_tasks", "search_tasks"]
+
+_UPDATE_HINT = (
+    "Your organization encrypts task text on this machine, so tasqr-mcp sends only "
+    "what it knows how to protect. If Tasqr has added it, update tasqr-mcp."
+)
+
+
+def _names(keys: list) -> str:
+    """Names from the caller, bounded and escaped before they go into an error: an
+    agent reads it. Never a value. Same format as the Node port (JSON-quoted)."""
+    shown = ", ".join(json.dumps(str(k)[:64]) for k in keys[:5])
+    more = f" and {len(keys) - 5} more" if len(keys) > 5 else ""
+    return shown + more
+
+
+def _unknown_keys(obj: dict, allowed: list) -> list:
+    return sorted((k for k in obj if k not in allowed), key=str)
+
+
+def _plural(keys: list) -> str:
+    return "s" if len(keys) > 1 else ""
+
+
 # Tools whose responses need decryption. get_tasks and list_tasks both return a
 # {tasks:[...]} envelope, handled by the tasks-list branch in decrypt_result (which
 # also covers history notes and dependency titles).
@@ -145,56 +239,93 @@ class ClientCrypto:
         return d, encrypted_fields
 
     def encrypt_args(self, tool_name: str, args: dict) -> dict:
-        """Return a copy of args with sensitive fields encrypted.
+        """Return a copy of args with sensitive fields encrypted, or refuse the call.
+
+        Fails closed: only the tools, arguments and item fields in the tables above
+        are sent. Anything else raises ClientCryptoError naming it (never its value),
+        and the proxy sends nothing.
 
         create_tasks items get a client-minted task_id (canonical UUID) if they
         don't already carry one — the id must exist at encrypt time for the AAD
         to bind it, so the proxy mints it and the server stores it as the task's
         primary key. update_tasks items bind to the task_id they already carry.
         """
-        if tool_name in ENCRYPT_LIST_TOOLS:
-            list_key, fields = ENCRYPT_LIST_TOOLS[tool_name]
-            items = args.get(list_key)
-            # Refused, never passed through: anything this loop cannot read would leave
-            # the machine unencrypted.
-            if not isinstance(items, list):
-                raise ClientCryptoError(f"'{list_key}' must be a list of objects.")
-            args = dict(args)
-            touched = set()
-            new_items = []
-            for i, item in enumerate(items):
-                if not isinstance(item, dict):
-                    raise ClientCryptoError(f"{list_key}[{i}] must be an object.")
-                item = dict(item)
-                # Not in the encrypt list for a create, and the server ignores them.
-                if tool_name == "create_tasks":
-                    for field in ("output", "note"):
-                        if item.get(field) is not None:
-                            raise ClientCryptoError(
-                                f"{list_key}[{i}]: '{field}' cannot be set on a new task."
-                            )
-                # The server rejects a non-object metadata/output, but it only ever
-                # sees our ciphertext marker (always an object), so for a BYOK org
-                # the check has to happen here or a string is silently accepted.
-                for field in ("metadata", "output"):
-                    value = item.get(field) if field in fields else None
-                    if value is not None and not isinstance(value, dict):
-                        raise ClientCryptoError(f"{list_key}[{i}]: '{field}' must be an object")
-                if tool_name == "create_tasks" and not item.get("task_id"):
-                    item["task_id"] = str(uuid.uuid4())
-                task_id = item.get("task_id")
-                if not task_id or not isinstance(task_id, str):
-                    raise ClientCryptoError(
-                        f"{list_key}[{i}] has no task_id — cannot bind its "
-                        "ciphertext. Include the task_id in every update item."
-                    )
-                item, enc = self._encrypt_fields(item, fields, task_id)
-                touched.update(enc)
-                new_items.append(item)
-            args[list_key] = new_items
-            if touched:
-                log_event("encrypt", tool=tool_name, fields=sorted(touched))
+        if not isinstance(args, dict):
+            raise ClientCryptoError("Tool arguments must be an object.")
+        if tool_name in REFUSED_TOOLS:
+            raise ClientCryptoError(
+                f"{tool_name} isn't available with client-side encryption: it would send "
+                "task text to Tasqr unencrypted."
+            )
+        if tool_name in PLAIN_TOOLS:
+            extra = _unknown_keys(args, PLAIN_TOOLS[tool_name])
+            if extra:
+                raise ClientCryptoError(
+                    f"{tool_name}: refused unknown argument{_plural(extra)} "
+                    f"{_names(extra)}. Nothing was sent. {_UPDATE_HINT}"
+                )
             return args
+        if tool_name not in ENCRYPT_LIST_TOOLS:
+            raise ClientCryptoError(
+                f"Refused the tool {_names([tool_name])}: tasqr-mcp doesn't know it. "
+                f"Nothing was sent. {_UPDATE_HINT}"
+            )
+        list_key, fields = ENCRYPT_LIST_TOOLS[tool_name]
+        extra_args = _unknown_keys(args, [list_key])
+        if extra_args:
+            raise ClientCryptoError(
+                f"{tool_name}: refused unknown argument{_plural(extra_args)} "
+                f"{_names(extra_args)} beside '{list_key}'. Nothing was sent. {_UPDATE_HINT}"
+            )
+        allowed_item_keys = [*fields, *PLAIN_ITEM_FIELDS[tool_name]]
+        items = args.get(list_key)
+        # Refused, never passed through: anything this loop cannot read would leave
+        # the machine unencrypted.
+        if not isinstance(items, list):
+            raise ClientCryptoError(f"'{list_key}' must be a list of objects.")
+        args = dict(args)
+        touched = set()
+        new_items = []
+        for i, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise ClientCryptoError(f"{list_key}[{i}] must be an object.")
+            item = dict(item)
+            # Not in the encrypt list for a create, and the server ignores them. Checked
+            # before the allow list below for the clearer message.
+            if tool_name == "create_tasks":
+                for field in ("output", "note"):
+                    if item.get(field) is not None:
+                        raise ClientCryptoError(
+                            f"{list_key}[{i}]: '{field}' cannot be set on a new task."
+                        )
+            unknown = _unknown_keys(item, allowed_item_keys)
+            if unknown:
+                raise ClientCryptoError(
+                    f"{list_key}[{i}]: refused unknown field{_plural(unknown)} "
+                    f"{_names(unknown)}. Nothing was sent. Fields: "
+                    f"{', '.join(sorted(allowed_item_keys))}. {_UPDATE_HINT}"
+                )
+            # The server rejects a non-object metadata/output, but it only ever
+            # sees our ciphertext marker (always an object), so for a BYOK org
+            # the check has to happen here or a string is silently accepted.
+            for field in ("metadata", "output"):
+                value = item.get(field) if field in fields else None
+                if value is not None and not isinstance(value, dict):
+                    raise ClientCryptoError(f"{list_key}[{i}]: '{field}' must be an object")
+            if tool_name == "create_tasks" and not item.get("task_id"):
+                item["task_id"] = str(uuid.uuid4())
+            task_id = item.get("task_id")
+            if not task_id or not isinstance(task_id, str):
+                raise ClientCryptoError(
+                    f"{list_key}[{i}] has no task_id — cannot bind its "
+                    "ciphertext. Include the task_id in every update item."
+                )
+            item, enc = self._encrypt_fields(item, fields, task_id)
+            touched.update(enc)
+            new_items.append(item)
+        args[list_key] = new_items
+        if touched:
+            log_event("encrypt", tool=tool_name, fields=sorted(touched))
         return args
 
     def _decrypt_task(self, task: dict) -> dict:

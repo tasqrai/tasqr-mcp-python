@@ -32,3 +32,11 @@ def test_decrypt_tools_and_fields_pin_exact_names():
 
     assert sorted(DECRYPT_TOOLS) == FIXTURE["decrypt_tools"]
     assert list(TASK_DEC_FIELDS) == FIXTURE["task_dec_fields"]
+
+
+def test_plain_tables_pin_what_goes_readable():
+    from tasqr_mcp.crypto import PLAIN_ITEM_FIELDS, PLAIN_TOOLS, REFUSED_TOOLS
+
+    assert FIXTURE["plain_item_fields"] == PLAIN_ITEM_FIELDS
+    assert FIXTURE["plain_tools"] == PLAIN_TOOLS
+    assert FIXTURE["refused_tools"] == REFUSED_TOOLS

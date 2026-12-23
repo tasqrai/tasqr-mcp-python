@@ -177,10 +177,11 @@ def test_status_priority_assignee_tags_not_encrypted():
     c = make_crypto()
     with patch("tasqr_mcp.logging.log_event"):
         args = c.encrypt_args(
-            "create_tasks",
+            "update_tasks",
             {
-                "tasks": [
+                "updates": [
                     {
+                        "task_id": "33333333-3333-4333-8333-333333333333",
                         "title": "t",
                         "description": "d",
                         "status": "pending",
@@ -191,7 +192,7 @@ def test_status_priority_assignee_tags_not_encrypted():
                 ]
             },
         )
-    item = args["tasks"][0]
+    item = args["updates"][0]
     assert item["status"] == "pending"
     assert item["priority"] == 2
     assert item["assignee"] == "alice@example.com"

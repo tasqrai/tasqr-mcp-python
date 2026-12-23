@@ -152,12 +152,12 @@ def test_create_tasks_keeps_caller_supplied_task_id():
 
 
 def test_passthrough_fields_unchanged():
-    """Fields not in the create_tasks encrypt list pass through encrypt_args unmodified."""
+    """Fields not in the update_tasks encrypt list pass through encrypt_args unmodified."""
     c = make_crypto()
     args = {
-        "tasks": [
+        "updates": [
             {
-                "title": "t",
+                "task_id": TID,
                 "status": "pending",
                 "priority": 2,
                 "assignee": "a@b.com",
@@ -166,8 +166,8 @@ def test_passthrough_fields_unchanged():
         ]
     }
     with patch("tasqr_mcp.logging.log_event"):
-        result = c.encrypt_args("create_tasks", args)
-    item = result["tasks"][0]
+        result = c.encrypt_args("update_tasks", args)
+    item = result["updates"][0]
     assert item["status"] == "pending"
     assert item["priority"] == 2
     assert item["assignee"] == "a@b.com"
