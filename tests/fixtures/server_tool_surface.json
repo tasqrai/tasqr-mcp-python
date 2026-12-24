@@ -1,0 +1,189 @@
+{
+  "_comment": "The MCP tool surface the BYOK clients check their crypto tables against: every tool's argument names, and the keys a create or update item may carry. Written by services/mcp/tests/test_tool_surface.py; copied byte for byte into tasqr-mcp-node and tasqr-mcp-python as tests/fixtures/server_tool_surface.json. A change here needs both clients updated and released together.",
+  "tools": {
+    "create_tasks": {
+      "args": [
+        "tasks"
+      ],
+      "item_fields": [
+        "assignee",
+        "blocked_by",
+        "description",
+        "metadata",
+        "parent_task_id",
+        "priority",
+        "ref",
+        "tags",
+        "task_id",
+        "title"
+      ]
+    },
+    "update_tasks": {
+      "args": [
+        "updates"
+      ],
+      "item_fields": [
+        "agent_id",
+        "assignee",
+        "blocked_by",
+        "cost",
+        "description",
+        "metadata",
+        "note",
+        "output",
+        "priority",
+        "status",
+        "tags",
+        "task_id",
+        "title"
+      ]
+    },
+    "get_tasks": {
+      "args": [
+        "task_ids"
+      ]
+    },
+    "list_tasks": {
+      "args": [
+        "assignee",
+        "cursor",
+        "full",
+        "limit",
+        "parent_task_id",
+        "priority_max",
+        "status",
+        "tags"
+      ]
+    },
+    "search_tasks": {
+      "args": [
+        "limit",
+        "query"
+      ]
+    },
+    "claim_next_task": {
+      "args": [
+        "include_context",
+        "lease_seconds",
+        "tags"
+      ]
+    },
+    "get_quota": {
+      "args": []
+    },
+    "get_insights": {
+      "args": []
+    },
+    "list_runbooks": {
+      "args": []
+    },
+    "get_standup": {
+      "args": [
+        "cadence",
+        "period",
+        "scope"
+      ]
+    },
+    "plan_tasks": {
+      "args": [
+        "context",
+        "create",
+        "goal",
+        "max_tasks"
+      ]
+    },
+    "list_tags": {
+      "args": []
+    },
+    "create_tags": {
+      "args": [
+        "tags"
+      ]
+    },
+    "update_tags": {
+      "args": [
+        "tags"
+      ]
+    },
+    "delete_tags": {
+      "args": [
+        "names"
+      ]
+    },
+    "list_teams": {
+      "args": []
+    },
+    "get_team": {
+      "args": [
+        "name"
+      ]
+    },
+    "create_team": {
+      "args": [
+        "description",
+        "idp_only",
+        "name",
+        "tags"
+      ]
+    },
+    "update_team": {
+      "args": [
+        "description",
+        "idp_only",
+        "name",
+        "tags"
+      ]
+    },
+    "delete_team": {
+      "args": [
+        "name"
+      ]
+    },
+    "add_team_member": {
+      "args": [
+        "email",
+        "team"
+      ]
+    },
+    "remove_team_member": {
+      "args": [
+        "email",
+        "team"
+      ]
+    },
+    "list_members": {
+      "args": []
+    },
+    "update_member": {
+      "args": [
+        "email",
+        "profile_tags",
+        "role",
+        "seated"
+      ]
+    },
+    "get_profile": {
+      "args": []
+    },
+    "get_org_dek": {
+      "args": []
+    },
+    "put_org_dek": {
+      "args": [
+        "kms_key_id",
+        "wrapped_dek"
+      ]
+    },
+    "update_profile": {
+      "args": [
+        "profile_tags"
+      ]
+    },
+    "submit_feedback": {
+      "args": [
+        "message",
+        "type"
+      ]
+    }
+  }
+}

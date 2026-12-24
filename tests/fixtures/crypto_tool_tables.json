@@ -1,5 +1,5 @@
 {
-  "_comment": "Canary for the fail-open crypto tables. Both ports' tables are keyed by server tool name and silently encrypt/decrypt NOTHING for an unrecognized name, so a server-side tool rename that isn't mirrored here ships plaintext without any test failing. This fixture pins the exact table contents; it is checked into BOTH repos byte-for-byte (tests/fixtures/crypto_tool_tables.json) and asserted against each port's tables. A server tool rename must update the server, this fixture in both repos, and both crypto tables in the same change.",
+  "_comment": "Canary for the fail-open crypto tables. Both ports' tables are keyed by server tool name and silently encrypt/decrypt NOTHING for an unrecognized name, so a server-side tool rename that isn't mirrored here ships plaintext without any test failing. This fixture pins the exact table contents; it is checked into BOTH repos byte-for-byte (tests/fixtures/crypto_tool_tables.json) and asserted against each port's tables. A server tool rename must update the server, this fixture in both repos, and both crypto tables in the same change. Since 0.1.6 it also pins what an encrypting client sends readable (plain_item_fields, plain_tools) and refuses (refused_tools); anything in no table is refused.",
   "encrypt_list_tools": {
     "create_tasks": {
       "list_key": "tasks",
@@ -11,5 +11,63 @@
     }
   },
   "decrypt_tools": ["claim_next_task", "get_tasks", "list_tasks"],
-  "task_dec_fields": ["title", "description", "metadata", "output"]
+  "task_dec_fields": ["title", "description", "metadata", "output"],
+  "plain_item_fields": {
+    "create_tasks": [
+      "task_id",
+      "ref",
+      "parent_task_id",
+      "assignee",
+      "priority",
+      "tags",
+      "blocked_by"
+    ],
+    "update_tasks": [
+      "task_id",
+      "status",
+      "assignee",
+      "priority",
+      "tags",
+      "blocked_by",
+      "cost",
+      "agent_id"
+    ]
+  },
+  "plain_tools": {
+    "get_tasks": ["task_ids"],
+    "list_tasks": [
+      "assignee",
+      "cursor",
+      "full",
+      "limit",
+      "parent_task_id",
+      "priority_max",
+      "status",
+      "tags"
+    ],
+    "claim_next_task": ["include_context", "lease_seconds", "tags"],
+    "get_quota": [],
+    "get_insights": [],
+    "list_runbooks": [],
+    "get_standup": ["cadence", "period", "scope"],
+    "list_tags": [],
+    "create_tags": ["tags"],
+    "update_tags": ["tags"],
+    "delete_tags": ["names"],
+    "list_teams": [],
+    "get_team": ["name"],
+    "create_team": ["description", "idp_only", "name", "tags"],
+    "update_team": ["description", "idp_only", "name", "tags"],
+    "delete_team": ["name"],
+    "add_team_member": ["email", "team"],
+    "remove_team_member": ["email", "team"],
+    "list_members": [],
+    "update_member": ["email", "profile_tags", "role", "seated"],
+    "get_profile": [],
+    "get_org_dek": [],
+    "put_org_dek": ["kms_key_id", "wrapped_dek"],
+    "update_profile": ["profile_tags"],
+    "submit_feedback": ["message", "type"]
+  },
+  "refused_tools": ["plan_tasks", "search_tasks"]
 }
