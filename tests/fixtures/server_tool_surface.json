@@ -82,6 +82,7 @@
     "get_runbook": {
       "args": [
         "name",
+        "suggestion_id",
         "version"
       ]
     },
@@ -97,7 +98,9 @@
       "args": [
         "base_version",
         "body",
+        "dismiss",
         "name",
+        "suggestion_id",
         "tags",
         "topic"
       ]
@@ -106,6 +109,16 @@
       "args": [
         "base_version",
         "name"
+      ]
+    },
+    "suggest_runbook_change": {
+      "args": [
+        "base_version",
+        "body",
+        "name",
+        "reason",
+        "task_ids",
+        "topic"
       ]
     },
     "get_standup": {

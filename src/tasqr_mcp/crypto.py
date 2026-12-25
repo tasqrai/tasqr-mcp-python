@@ -64,7 +64,7 @@ PLAIN_TOOLS = {
     "get_quota": [],
     "get_insights": [],
     "list_runbooks": ["tags"],
-    "get_runbook": ["name", "version"],
+    "get_runbook": ["name", "suggestion_id", "version"],
     "delete_runbook": ["base_version", "name"],
     "get_standup": ["cadence", "period", "scope"],
     "list_tags": [],
@@ -89,9 +89,16 @@ PLAIN_TOOLS = {
 
 # Tools refused outright for an encrypted org: each sends text that would leave
 # unencrypted. search_tasks and plan_tasks carry task text (a query, a goal) the
-# server can't use for such an org. create_runbook and update_runbook carry a
-# runbook's topic and body: read-only runbooks for now, until bodies are encrypted.
-REFUSED_TOOLS = ["create_runbook", "plan_tasks", "search_tasks", "update_runbook"]
+# server can't use for such an org. create_runbook, update_runbook and
+# suggest_runbook_change carry a runbook's topic and body: read-only runbooks for
+# now, until bodies are encrypted.
+REFUSED_TOOLS = [
+    "create_runbook",
+    "plan_tasks",
+    "search_tasks",
+    "suggest_runbook_change",
+    "update_runbook",
+]
 
 _UPDATE_HINT = (
     "Your organization encrypts task text on this machine, so tasqr-mcp sends only "
