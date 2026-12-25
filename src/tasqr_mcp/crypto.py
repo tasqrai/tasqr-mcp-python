@@ -63,7 +63,9 @@ PLAIN_TOOLS = {
     "claim_next_task": ["include_context", "lease_seconds", "tags"],
     "get_quota": [],
     "get_insights": [],
-    "list_runbooks": [],
+    "list_runbooks": ["tags"],
+    "get_runbook": ["name", "version"],
+    "delete_runbook": ["base_version", "name"],
     "get_standup": ["cadence", "period", "scope"],
     "list_tags": [],
     "create_tags": ["tags"],
@@ -85,9 +87,11 @@ PLAIN_TOOLS = {
     "submit_feedback": ["message", "type"],
 }
 
-# Tools refused outright for an encrypted org: each sends task text (a search query,
-# a goal) that would leave unencrypted, and the server can't use it for such an org.
-REFUSED_TOOLS = ["plan_tasks", "search_tasks"]
+# Tools refused outright for an encrypted org: each sends text that would leave
+# unencrypted. search_tasks and plan_tasks carry task text (a query, a goal) the
+# server can't use for such an org. create_runbook and update_runbook carry a
+# runbook's topic and body: read-only runbooks for now, until bodies are encrypted.
+REFUSED_TOOLS = ["create_runbook", "plan_tasks", "search_tasks", "update_runbook"]
 
 _UPDATE_HINT = (
     "Your organization encrypts task text on this machine, so tasqr-mcp sends only "
@@ -345,7 +349,7 @@ class ClientCrypto:
         if tool_name in REFUSED_TOOLS:
             raise ClientCryptoError(
                 f"{tool_name} isn't available with client-side encryption: it would send "
-                "task text to Tasqr unencrypted."
+                "text to Tasqr unencrypted."
             )
         if tool_name in PLAIN_TOOLS:
             extra = _unknown_keys(args, PLAIN_TOOLS[tool_name])

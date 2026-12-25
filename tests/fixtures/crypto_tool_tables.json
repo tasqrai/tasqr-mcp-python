@@ -48,7 +48,9 @@
     "claim_next_task": ["include_context", "lease_seconds", "tags"],
     "get_quota": [],
     "get_insights": [],
-    "list_runbooks": [],
+    "list_runbooks": ["tags"],
+    "get_runbook": ["name", "version"],
+    "delete_runbook": ["base_version", "name"],
     "get_standup": ["cadence", "period", "scope"],
     "list_tags": [],
     "create_tags": ["tags"],
@@ -69,5 +71,5 @@
     "update_profile": ["profile_tags"],
     "submit_feedback": ["message", "type"]
   },
-  "refused_tools": ["plan_tasks", "search_tasks"]
+  "refused_tools": ["create_runbook", "plan_tasks", "search_tasks", "update_runbook"]
 }

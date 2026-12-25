@@ -75,7 +75,38 @@
       "args": []
     },
     "list_runbooks": {
-      "args": []
+      "args": [
+        "tags"
+      ]
+    },
+    "get_runbook": {
+      "args": [
+        "name",
+        "version"
+      ]
+    },
+    "create_runbook": {
+      "args": [
+        "body",
+        "name",
+        "tags",
+        "topic"
+      ]
+    },
+    "update_runbook": {
+      "args": [
+        "base_version",
+        "body",
+        "name",
+        "tags",
+        "topic"
+      ]
+    },
+    "delete_runbook": {
+      "args": [
+        "base_version",
+        "name"
+      ]
     },
     "get_standup": {
       "args": [
