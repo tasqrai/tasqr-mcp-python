@@ -20,6 +20,7 @@
       "assignee",
       "priority",
       "tags",
+      "project",
       "blocked_by"
     ],
     "update_tasks": [
@@ -28,6 +29,7 @@
       "assignee",
       "priority",
       "tags",
+      "project",
       "blocked_by",
       "cost",
       "agent_id"
@@ -42,16 +44,18 @@
       "limit",
       "parent_task_id",
       "priority_max",
+      "project",
       "status",
       "tags"
     ],
-    "claim_next_task": ["include_context", "lease_seconds", "tags"],
+    "claim_next_task": ["include_context", "lease_seconds", "project", "tags"],
     "get_quota": [],
     "get_insights": [],
     "list_runbooks": ["tags"],
     "get_runbook": ["name", "suggestion_id", "version"],
     "delete_runbook": ["base_version", "name"],
     "get_standup": ["cadence", "period", "scope"],
+    "list_projects": ["include_archived"],
     "list_tags": [],
     "create_tags": ["tags"],
     "update_tags": ["tags"],
