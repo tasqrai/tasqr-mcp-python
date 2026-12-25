@@ -29,6 +29,7 @@ PLAIN_ITEM_FIELDS = {
         "assignee",
         "priority",
         "tags",
+        "project",
         "blocked_by",
     ],
     "update_tasks": [
@@ -37,6 +38,7 @@ PLAIN_ITEM_FIELDS = {
         "assignee",
         "priority",
         "tags",
+        "project",
         "blocked_by",
         "cost",
         "agent_id",
@@ -57,16 +59,18 @@ PLAIN_TOOLS = {
         "limit",
         "parent_task_id",
         "priority_max",
+        "project",
         "status",
         "tags",
     ],
-    "claim_next_task": ["include_context", "lease_seconds", "tags"],
+    "claim_next_task": ["include_context", "lease_seconds", "project", "tags"],
     "get_quota": [],
     "get_insights": [],
     "list_runbooks": ["tags"],
     "get_runbook": ["name", "suggestion_id", "version"],
     "delete_runbook": ["base_version", "name"],
     "get_standup": ["cadence", "period", "scope"],
+    "list_projects": ["include_archived"],
     "list_tags": [],
     "create_tags": ["tags"],
     "update_tags": ["tags"],
@@ -204,7 +208,7 @@ def _readable_shape_error(field: str, value) -> str | None:
         if isinstance(value, str) and value in _STATUSES:
             return None
         return f"'status' must be one of {', '.join(_STATUSES)}"
-    if field in ("ref", "assignee", "agent_id"):
+    if field in ("ref", "project", "assignee", "agent_id"):
         return None if isinstance(value, str) else f"'{field}' must be a string"
     if field == "cost":
         return _cost_shape_error(value)

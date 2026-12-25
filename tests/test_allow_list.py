@@ -103,6 +103,8 @@ def test_a_long_key_is_cut_in_the_error():
         ("create_tasks", {"parent_task_id": SECRET}, r"'parent_task_id' must be a canonical"),
         ("create_tasks", {"priority": SECRET}, r"'priority' must be a whole number"),
         ("create_tasks", {"assignee": {"note": SECRET}}, r"'assignee' must be a string"),
+        ("create_tasks", {"project": {"note": SECRET}}, r"'project' must be a string"),
+        ("update_tasks", {"project": [SECRET]}, r"'project' must be a string"),
         ("update_tasks", {"status": SECRET}, r"'status' must be one of"),
         ("update_tasks", {"cost": {"note": SECRET}}, r"'cost' takes only"),
         ("update_tasks", {"cost": {"amount": 1, "currency": SECRET}}, r"three-letter"),
@@ -229,17 +231,42 @@ def test_every_readable_field_of_a_new_task_and_its_text_encrypted():
         "assignee": "self",
         "priority": 2,
         "tags": ["x"],
+        "project": "apollo",
         "blocked_by": ["ref:b"],
         "title": SECRET,
         "description": SECRET,
         "metadata": {"k": SECRET},
     }
     [sent] = crypto().encrypt_args("create_tasks", {"tasks": [item]})["tasks"]
-    for k in ("task_id", "ref", "parent_task_id", "assignee", "priority", "tags", "blocked_by"):
+    for k in (
+        "task_id",
+        "ref",
+        "parent_task_id",
+        "assignee",
+        "priority",
+        "tags",
+        "project",
+        "blocked_by",
+    ):
         assert sent[k] == item[k], k
     for k in ("title", "description", "metadata"):
         assert _is_enc_marker(sent[k]), k
     assert SECRET not in json.dumps(sent)
+
+
+def test_a_project_on_an_update_goes_readable_and_an_empty_one_too():
+    moved, cleared = crypto().encrypt_args(
+        "update_tasks",
+        {
+            "updates": [
+                {"task_id": TID, "project": "apollo", "note": SECRET},
+                {"task_id": TID, "project": ""},
+            ]
+        },
+    )["updates"]
+    assert moved["project"] == "apollo"
+    assert _is_enc_marker(moved["note"])
+    assert cleared["project"] == ""
 
 
 def test_cost_and_agent_id_on_an_update_go_readable():
